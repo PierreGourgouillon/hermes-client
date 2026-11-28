@@ -109,6 +109,18 @@ public final class ConversationBrowser {
         return session
     }
 
+    /// Shows an empty conversation in no project, for a link into the app (the widget). The open conversation
+    /// is kept when it is one created here, still without a message and in no project, so that following the
+    /// link again does not create another session. Does nothing while a conversation is being created.
+    public func showNewConversation() async throws {
+        guard !isCreating else { return }
+        if openedProjectID == nil, let transcript = openedRemote, !transcript.hasSent,
+           unsentSessionIDs.contains(transcript.activeSessionID) {
+            return
+        }
+        _ = try await createConversation()
+    }
+
     /// Opens a session. Selecting the open one again keeps its transcript, including a reply in progress.
     /// A session left while its reply was streaming opens on the same transcript, with the reply still arriving.
     ///
