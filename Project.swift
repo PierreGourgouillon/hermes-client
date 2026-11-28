@@ -76,6 +76,7 @@ let project = Project(
                 ],
             ]),
             sources: ["Widget/Sources/**"],
+            resources: ["Widget/Resources/**"],
             dependencies: [
                 .package(product: "HermesChat"),
             ]

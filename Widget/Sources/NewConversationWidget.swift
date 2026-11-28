@@ -27,7 +27,7 @@ struct NewConversationWidget: Widget {
 
     private static var families: [WidgetFamily] {
         #if os(iOS)
-            [.systemSmall, .accessoryCircular, .accessoryRectangular]
+            [.systemSmall, .accessoryCircular]
         #else
             [.systemSmall]
         #endif
@@ -61,16 +61,13 @@ struct NewConversationWidgetView: View {
     var body: some View {
         switch family {
         case .accessoryCircular:
-            ZStack {
-                AccessoryWidgetBackground()
-                Image(systemName: "square.and.pencil")
-                    .font(.title2)
-            }
-            .accessibilityLabel("New conversation")
-        case .accessoryRectangular:
-            Label("New conversation", systemImage: "square.and.pencil")
-                .font(.headline)
-                .widgetAccentable()
+            // The app icon over the whole circle. On the Lock Screen it is drawn in one tint: its black
+            // background shows through and the light head stands out.
+            Image("HermesIcon")
+                .resizable()
+                .scaledToFill()
+                .clipShape(.circle)
+                .accessibilityLabel("New conversation")
         default:
             VStack(alignment: .leading, spacing: 0) {
                 Image(systemName: "square.and.pencil")
