@@ -20,6 +20,8 @@ public struct TranscriptLine: Identifiable, Equatable, Sendable {
     /// The tools the agent ran and its reasoning, in order. Stored messages put them on lines of their own,
     /// with no text; a reply being streamed carries its steps above its text.
     public var steps: [ActivityStep]
+    /// `true` while the message is waiting in queue for earlier turns to finish.
+    public var isQueued: Bool
 
     public init(
         id: String,
@@ -28,7 +30,8 @@ public struct TranscriptLine: Identifiable, Equatable, Sendable {
         date: Date?,
         images: [MessageImage] = [],
         notice: String? = nil,
-        steps: [ActivityStep] = []
+        steps: [ActivityStep] = [],
+        isQueued: Bool = false
     ) {
         self.id = id
         self.role = role
@@ -37,6 +40,7 @@ public struct TranscriptLine: Identifiable, Equatable, Sendable {
         self.images = images
         self.notice = notice
         self.steps = steps
+        self.isQueued = isQueued
     }
 
     /// `true` for a line that only shows what the agent did, with no message text.
@@ -99,8 +103,6 @@ public final class RemoteTranscript: Identifiable {
     public private(set) var lines: [TranscriptLine] = []
     public private(set) var state: State = .idle
     public private(set) var hasMore = false
-    /// `true` while a reply is streaming.
-    public private(set) var isSending = false
     /// `true` once a message was sent from this transcript.
     public private(set) var hasSent = false
     /// Why the last message got no reply, or `nil`.
@@ -114,11 +116,22 @@ public final class RemoteTranscript: Identifiable {
     private let sidecar: (any TurnStreaming)?
     /// Messages received so far, displayed or not: the offset of the next page.
     private var received = 0
-    private var sendTask: Task<Void, Never>?
+    private var activeStreamCount = 0
+    private var activeTasks: [UUID: Task<Void, Never>] = [:]
     /// The page request in flight, shared by every caller of `load()` and `loadMore()`.
     private var loadTask: Task<Void, Never>?
     /// Follows a turn attached to by `load()`, until its reply ended and was cleaned up.
     private(set) var attachTask: Task<Void, Never>?
+
+    /// Whether a message is currently streaming.
+    public var isSending: Bool {
+        activeStreamCount > 0
+    }
+
+    /// Whether there are messages waiting in queue on the server.
+    public var hasQueuedMessages: Bool {
+        lines.contains { $0.isQueued }
+    }
 
     /// With a `sidecar`, messages are sent through it, and `load()` attaches to a turn already running.
     public init(
@@ -222,7 +235,8 @@ public final class RemoteTranscript: Identifiable {
             role: message.role,
             text: text,
             date: message.timestamp,
-            images: references.map { .stored(sha256: $0.sha256) }
+            images: references.map { .stored(sha256: $0.sha256) },
+            isQueued: message.displayKind == "queued"
         )
     }
 
@@ -334,22 +348,27 @@ public final class RemoteTranscript: Identifiable {
         guard let status = try? await sidecar.activeStreamStatus(sessionID: sessionID), status.isActive,
               !isSending, sessionID == activeSessionID
         else { return }
-        isSending = true
-        onStreamingChanged?(true)
+        activeStreamCount += 1
+        if activeStreamCount == 1 {
+            onStreamingChanged?(true)
+        }
         sendError = nil
         let replyID = "local-assistant-\(UUID().uuidString)"
         lines.append(TranscriptLine(id: replyID, role: "assistant", text: "", date: nil))
+        let taskID = UUID()
         let stream = Task {
             await self.consume(await sidecar.attachStream(sessionID: sessionID), replyID: replyID)
         }
-        sendTask = stream
+        activeTasks[taskID] = stream
         attachTask = Task {
             await stream.value
-            self.sendTask = nil
-            self.isSending = false
-            self.onStreamingChanged?(false)
+            self.activeTasks.removeValue(forKey: taskID)
+            self.activeStreamCount = max(0, self.activeStreamCount - 1)
+            if self.activeStreamCount == 0 {
+                self.onStreamingChanged?(false)
+                self.onReplyEnded?()
+            }
             self.attachTask = nil
-            self.onReplyEnded?()
         }
     }
 
@@ -391,38 +410,54 @@ public final class RemoteTranscript: Identifiable {
     }
 
     /// Sends a message, with its images, to the session and shows the reply as it streams. The user line
-    /// appears at once. A message with neither text nor images is ignored, and so is a call made while a
-    /// reply is still streaming. Images past `maxImagesPerMessage` are dropped.
+    /// appears at once. If a reply is still streaming, the message is sent and marked as queued until
+    /// the instance begins replying. A message with neither text nor images is ignored. Images past
+    /// `maxImagesPerMessage` are dropped.
     public func send(_ text: String, images: [ImageAttachment] = []) async {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = Array(images.prefix(Self.maxImagesPerMessage))
-        guard !message.isEmpty || !images.isEmpty, !isSending else { return }
-        isSending = true
-        onStreamingChanged?(true)
-        hasSent = true
-        sendError = nil
-        lines.append(
-            TranscriptLine(
-                id: "local-user-\(UUID().uuidString)", role: "user", text: message, date: Date(),
-                images: images.map { .attached($0) }
-            )
+        guard !message.isEmpty || !images.isEmpty else { return }
+
+        let userLineID = "local-user-\(UUID().uuidString)"
+        let wasSending = isSending
+        let userLine = TranscriptLine(
+            id: userLineID, role: "user", text: message, date: Date(),
+            images: images.map { .attached($0) },
+            isQueued: wasSending
         )
+        lines.append(userLine)
+
         let replyID = "local-assistant-\(UUID().uuidString)"
         lines.append(TranscriptLine(id: replyID, role: "assistant", text: "", date: nil))
 
-        let task = Task { await self.stream(message, images: images, replyID: replyID) }
-        sendTask = task
+        activeStreamCount += 1
+        if activeStreamCount == 1 {
+            onStreamingChanged?(true)
+        }
+        hasSent = true
+        sendError = nil
+
+        let taskID = UUID()
+        let task = Task {
+            await self.stream(message, images: images, replyID: replyID, userLineID: userLineID)
+        }
+        activeTasks[taskID] = task
         await task.value
-        sendTask = nil
-        isSending = false
-        onStreamingChanged?(false)
-        onReplyEnded?()
+        activeTasks.removeValue(forKey: taskID)
+        activeStreamCount = max(0, activeStreamCount - 1)
+        if activeStreamCount == 0 {
+            onStreamingChanged?(false)
+            onReplyEnded?()
+        }
     }
 
-    /// Stops the reply being streamed. The text received so far stays in the transcript. Through a sidecar
-    /// the turn goes on there: this only stops following it.
+    /// Stops any replies currently streaming. The text received so far stays in the transcript.
+    /// Through a sidecar the turn goes on there: this only stops following it.
     public func stop() {
-        sendTask?.cancel()
+        for task in activeTasks.values {
+            task.cancel()
+        }
+        activeTasks.removeAll()
     }
 
     /// Forks the active session so that it accepts API messages. Returns `false`, with `sendError` set,
@@ -444,7 +479,9 @@ public final class RemoteTranscript: Identifiable {
         }
     }
 
-    private func stream(_ message: String, images: [ImageAttachment], replyID: String) async {
+    private func stream(
+        _ message: String, images: [ImageAttachment], replyID: String, userLineID: String
+    ) async {
         guard await forkIfNeeded() else {
             lines.removeAll { $0.id == replyID }
             return
@@ -456,23 +493,40 @@ public final class RemoteTranscript: Identifiable {
         } else {
             events = await source.streamSessionChat(sessionID: activeSessionID, message: message, images: images)
         }
-        await consume(events, replyID: replyID)
+        await consume(events, replyID: replyID, userLineID: userLineID)
     }
 
     /// Shows the events of a reply on its line as they arrive, then tidies the line once the stream ends.
-    private func consume(_ events: AsyncThrowingStream<SessionChatEvent, any Error>, replyID: String) async {
+    private func consume(
+        _ events: AsyncThrowingStream<SessionChatEvent, any Error>,
+        replyID: String,
+        userLineID: String? = nil
+    ) async {
         do {
             for try await event in events {
                 switch event {
+                case .queued:
+                    if let userLineID, let index = lines.firstIndex(where: { $0.id == userLineID }) {
+                        lines[index].isQueued = true
+                    }
                 case .delta(let delta):
+                    if let userLineID, let index = lines.firstIndex(where: { $0.id == userLineID }) {
+                        lines[index].isQueued = false
+                    }
                     setReply(id: replyID) { $0 + delta }
                 case .completed(let content):
+                    if let userLineID, let index = lines.firstIndex(where: { $0.id == userLineID }) {
+                        lines[index].isQueued = false
+                    }
                     if !content.isEmpty {
                         setReply(id: replyID) { _ in content }
                     }
                 case .failed(let reason):
                     sendError = reason
                 case .toolStarted(let name, let preview, let arguments):
+                    if let userLineID, let index = lines.firstIndex(where: { $0.id == userLineID }) {
+                        lines[index].isQueued = false
+                    }
                     addStep(
                         ActivityStep(
                             id: "local-step-\(UUID().uuidString)", name: name, arguments: arguments ?? "",
@@ -483,6 +537,9 @@ public final class RemoteTranscript: Identifiable {
                 case .toolFinished(let name, let preview, let failed):
                     finishStep(named: name, result: preview, failed: failed, in: replyID)
                 case .thinking(let text):
+                    if let userLineID, let index = lines.firstIndex(where: { $0.id == userLineID }) {
+                        lines[index].isQueued = false
+                    }
                     addThinking(text, to: replyID)
                 case .finished:
                     break
@@ -547,7 +604,7 @@ public final class RemoteTranscript: Identifiable {
         let line = lines[index]
         lines[index] = TranscriptLine(
             id: line.id, role: line.role, text: update(line.text), date: line.date,
-            images: line.images, notice: line.notice, steps: line.steps
+            images: line.images, notice: line.notice, steps: line.steps, isQueued: line.isQueued
         )
     }
 }

@@ -211,4 +211,148 @@ struct RemoteTranscriptSendTests {
         #expect(ended == 1)
         #expect(transcript.sendError != nil)
     }
+
+    @Test("sending while a turn streams sends the request immediately to the server and marks user line queued")
+    func sendsWhileStreamingAndServerQueues() async {
+        let gate1 = Gate()
+        let gate2 = Gate()
+        let source = ControllableChatStreamSource(gates: [gate1, gate2])
+        let transcript = RemoteTranscript(sessionID: "s1", title: nil, source: source)
+
+        let send1 = Task { await transcript.send("First") }
+        await waitUntil { transcript.isSending }
+
+        let send2 = Task { await transcript.send("Second") }
+        await waitUntil { await source.sent.count == 2 }
+
+        // Both requests were dispatched to the server immediately (no local queue buffer)
+        #expect(await source.sent == ["First", "Second"])
+        #expect(transcript.lines.contains { $0.text == "Second" && $0.isQueued })
+
+        await gate1.open()
+        await send1.value
+
+        await gate2.open()
+        await send2.value
+
+        #expect(!transcript.hasQueuedMessages)
+        #expect(!transcript.isSending)
+    }
+
+    @Test("receiving a run.queued event marks the message as queued and removes empty assistant placeholder on done")
+    func handlesRunQueuedEvent() async {
+        let source = FakeChatStreamSource(events: [.queued, .finished])
+        let transcript = RemoteTranscript(sessionID: "s1", title: nil, source: source)
+
+        await transcript.send("Queued prompt")
+
+        // User message is marked isQueued, and empty assistant line was removed
+        #expect(transcript.lines.count == 1)
+        #expect(transcript.lines.first?.text == "Queued prompt")
+        #expect(transcript.lines.first?.isQueued == true)
+        #expect(transcript.hasQueuedMessages)
+        #expect(!transcript.isSending)
+    }
+
+    @Test("deltas following a queued message unmark isQueued")
+    func deltasUnmarkQueued() async {
+        let source = FakeChatStreamSource(events: [.queued, .delta("Here is "), .completed("Here is the answer"), .finished])
+        let transcript = RemoteTranscript(sessionID: "s1", title: nil, source: source)
+
+        await transcript.send("Prompt")
+
+        #expect(transcript.lines.count == 2)
+        #expect(transcript.lines[0].text == "Prompt" && !transcript.lines[0].isQueued)
+        #expect(transcript.lines[1].text == "Here is the answer")
+        #expect(!transcript.hasQueuedMessages)
+    }
+
+    @Test("calling stop cancels stream")
+    func stopCancelsActiveStreams() async {
+        let gate = Gate()
+        let source = ControllableChatStreamSource(gates: [gate])
+        let transcript = RemoteTranscript(sessionID: "s1", title: nil, source: source)
+
+        let send1 = Task { await transcript.send("First") }
+        await waitUntil { transcript.isSending }
+
+        transcript.stop()
+        await send1.value
+
+        #expect(!transcript.isSending)
+        #expect(await source.sent == ["First"])
+    }
+
+    @Test("a stored message with display_kind queued sets isQueued")
+    func queuedDisplayKind() {
+        let message = SessionMessage(
+            id: "m1", role: "user", content: "Pending prompt", displayKind: "queued"
+        )
+        let lines = RemoteTranscript.lines(from: [message])
+
+        #expect(lines.count == 1)
+        #expect(lines.first?.text == "Pending prompt")
+        #expect(lines.first?.isQueued == true)
+    }
+}
+
+actor Gate {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var isOpened = false
+
+    func wait() async {
+        if isOpened { return }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func open() {
+        isOpened = true
+        for waiter in waiters {
+            waiter.resume()
+        }
+        waiters.removeAll()
+    }
+}
+
+actor ControllableChatStreamSource: SessionListing {
+    private let gates: [Gate]
+    private(set) var sent: [String] = []
+
+    init(gates: [Gate]) {
+        self.gates = gates
+    }
+
+    func forkSession(sessionID: String) async throws -> RemoteSession {
+        throw HermesAPIError.notFound
+    }
+
+    func listSessions(limit: Int, offset: Int) async throws -> SessionPage {
+        SessionPage(sessions: [], hasMore: false)
+    }
+
+    func listSessionMessages(sessionID: String, limit: Int, offset: Int) async throws -> SessionMessagesPage {
+        SessionMessagesPage(sessionID: sessionID, messages: [], hasMore: false)
+    }
+
+    func streamSessionChat(
+        sessionID: String, message: String, images: [ImageAttachment]
+    ) -> AsyncThrowingStream<SessionChatEvent, any Error> {
+        let index = sent.count
+        sent.append(message)
+        let gate = index < gates.count ? gates[index] : nil
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                if let gate {
+                    await gate.wait()
+                }
+                continuation.yield(.delta("Reply to \(message)"))
+                continuation.yield(.completed("Reply to \(message)"))
+                continuation.yield(.finished)
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }

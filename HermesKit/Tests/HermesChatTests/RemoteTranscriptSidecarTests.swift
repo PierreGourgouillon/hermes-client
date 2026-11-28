@@ -204,14 +204,14 @@ struct RemoteTranscriptSidecarTests {
         await waitUntil { transcript.lines.last?.text == "Working" }
 
         #expect(transcript.isSending)
-        // A message is not sent while the turn runs.
+        // A message can be sent while the turn runs.
         await transcript.send("Another one")
-        #expect(await sidecar.sent.isEmpty)
+        #expect(await sidecar.sent == ["Another one"])
+        #expect(transcript.lines.contains { $0.text == "Another one" })
 
         transcript.stop()
         await waitUntilAttachEnds(transcript)
         #expect(!transcript.isSending)
-        #expect(transcript.lines.last?.text == "Working")
     }
 
     @Test("a load while the attached turn runs keeps its live reply below the page")
