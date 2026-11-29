@@ -40,6 +40,8 @@ struct ChatView: View {
     /// Stops the transcript's glide after a flick, so the scroll-to-bottom button acts at once.
     @State private var glide = ScrollGlide()
 
+    @Environment(\.scenePhase) private var scenePhase
+
     /// Id of the invisible line under the last message, padding included: the end of the content.
     private static let endID = "transcript-end"
 
@@ -203,6 +205,18 @@ struct ChatView: View {
                 await transcript.load()
             }
             await scrollToNewest()
+        }
+        // Back in the foreground: catch up with a turn that ran or started while the app was away. A reply whose
+        // stream iOS dropped in the background recovers by itself, see `RemoteTranscript`.
+        .onChange(of: scenePhase) { oldPhase, newPhase in
+            StreamDiagnostics.log(
+                "scenePhase \(oldPhase) -> \(newPhase), transcript \(transcript.activeSessionID) "
+                    + "(state: \(transcript.state), sending: \(transcript.isSending), "
+                    + "error: \(transcript.sendError != nil))"
+            )
+            if newPhase == .active {
+                Task { await transcript.resumeAfterForeground() }
+            }
         }
         .onChange(of: transcript.state) { oldState, newState in
             if oldState == .loading, newState == .loaded, position.viewID == nil, position.edge == nil {

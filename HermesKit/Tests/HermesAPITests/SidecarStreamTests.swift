@@ -12,6 +12,8 @@ struct StreamsReply: Sendable {
     var status = 200
     var body = Data()
     var contentType = "application/json"
+    /// Set to drop the connection after the body, as iOS does when it suspends the app.
+    var dropAfterBody: URLError.Code?
 }
 
 /// Intercepts the requests of the sidecar stream suite only, with its own state, so that it does not race
@@ -45,7 +47,11 @@ final class StreamsURLProtocol: URLProtocol {
         }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: reply.body)
-        client?.urlProtocolDidFinishLoading(self)
+        if let code = reply.dropAfterBody {
+            client?.urlProtocol(self, didFailWithError: URLError(code))
+        } else {
+            client?.urlProtocolDidFinishLoading(self)
+        }
     }
 
     override func stopLoading() {}
@@ -265,4 +271,68 @@ struct SidecarStreamTests {
         }
         #expect(StreamsURLProtocol.requests.isEmpty)
     }
+
+    // MARK: Interruptions
+
+    @Test("a send whose connection drops after the sidecar answered finishes with interrupted, not network")
+    func streamChatInterrupted() async throws {
+        let partial = Data("event: assistant.delta\ndata: {\"delta\":\"Hel\",\"seq\":1}\n\n".utf8)
+        StreamsURLProtocol.responder = { _ in
+            StreamsReply(body: partial, contentType: "text/event-stream", dropAfterBody: .networkConnectionLost)
+        }
+
+        await #expect(throws: ChatStreamError.interrupted(.network)) {
+            _ = try await collect(makeSidecar().streamChat(sessionID: Self.sessionID, message: "Hi", images: []))
+        }
+    }
+
+    @Test("a send that times out after the sidecar answered finishes with interrupted(timeout)")
+    func streamChatTimedOut() async throws {
+        StreamsURLProtocol.responder = { _ in
+            StreamsReply(contentType: "text/event-stream", dropAfterBody: .timedOut)
+        }
+
+        await #expect(throws: ChatStreamError.interrupted(.timeout)) {
+            _ = try await collect(makeSidecar().streamChat(sessionID: Self.sessionID, message: "Hi", images: []))
+        }
+    }
+
+    @Test("attaching once the turn ended (404 stream_not_active) finishes with notActive")
+    func attachNotActive() async throws {
+        StreamsURLProtocol.responder = { _ in
+            StreamsReply(
+                status: 404,
+                body: Data(#"{"error":{"code":"stream_not_active","message":"No active stream"}}"#.utf8)
+            )
+        }
+
+        await #expect(throws: ChatStreamError.notActive) {
+            _ = try await collect(makeSidecar().attachStream(sessionID: Self.sessionID))
+        }
+    }
+
+    @Test("a 404 with another code on attach stays notFound; a send never reads stream_not_active")
+    func otherNotFound() async throws {
+        StreamsURLProtocol.responder = { _ in
+            StreamsReply(status: 404, body: Data(#"{"error":{"code":"session_not_found","message":"?"}}"#.utf8))
+        }
+        await #expect(throws: HermesAPIError.notFound) {
+            _ = try await collect(makeSidecar().attachStream(sessionID: Self.sessionID))
+        }
+
+        StreamsURLProtocol.responder = { _ in
+            StreamsReply(status: 404, body: Data(#"{"error":{"code":"stream_not_active","message":"?"}}"#.utf8))
+        }
+        await #expect(throws: HermesAPIError.notFound) {
+            _ = try await collect(makeSidecar().streamChat(sessionID: Self.sessionID, message: "Hi", images: []))
+        }
+    }
+
+    @Test("stream errors map back to the error a reader would see")
+    func streamErrorsMapBack() {
+        #expect(HermesAPIError.from(ChatStreamError.interrupted(.timeout)) == .timeout)
+        #expect(HermesAPIError.from(ChatStreamError.interrupted(.network)) == .network)
+        #expect(HermesAPIError.from(ChatStreamError.notActive) == .notFound)
+    }
+
 }
