@@ -114,12 +114,17 @@ public struct SidecarClient: Sendable {
             )
             let (data, response) = try await client.sessionForSidecar.data(for: request)
             try HermesClient.validate(response, requestURL: request.url)
-            return try JSONDecoder().decode(SidecarStreamStatus.self, from: data)
+            let status = try JSONDecoder().decode(SidecarStreamStatus.self, from: data)
+            StreamDiagnostics.log("stream/status \(sessionID): is_active=\(status.isActive)")
+            return status
         } catch is CancellationError {
+            StreamDiagnostics.log("stream/status \(sessionID): cancelled")
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
+            StreamDiagnostics.log("stream/status \(sessionID): URLError cancelled")
             throw CancellationError()
         } catch {
+            StreamDiagnostics.log("stream/status \(sessionID): failed: \(StreamDiagnostics.describe(error))")
             throw HermesAPIError.from(error)
         }
     }
@@ -129,7 +134,9 @@ public struct SidecarClient: Sendable {
     ///
     /// `POST {sidecar}/sessions/{id}/chat/stream`, with the body Hermes takes. The sidecar runs the turn in the
     /// background: cancelling the consuming task, or leaving the loop, only stops listening, and
-    /// `attachStream(sessionID:)` picks the turn up again. The request is never retried automatically.
+    /// `attachStream(sessionID:)` picks the turn up again. A connection dropped once the sidecar answered
+    /// (the app suspended in the background, for one) finishes the stream with `ChatStreamError.interrupted`.
+    /// The request is never retried automatically.
     public func streamChat(
         sessionID: String, message: String, images: [ImageAttachment] = []
     ) -> AsyncThrowingStream<SessionChatEvent, any Error> {
@@ -149,10 +156,13 @@ public struct SidecarClient: Sendable {
     /// Attaches to the turn running in a session, from `GET {sidecar}/sessions/{id}/stream`: the events the
     /// sidecar buffered since the turn started, then the live ones, until `done`.
     ///
-    /// Cancelling the consuming task, or leaving the loop, stops listening; the turn goes on.
+    /// Cancelling the consuming task, or leaving the loop, stops listening; the turn goes on. When no turn runs
+    /// (it ended meanwhile), the sidecar answers `404 stream_not_active`: the stream then finishes with
+    /// `ChatStreamError.notActive`. A connection dropped once the replay started finishes it with
+    /// `ChatStreamError.interrupted`. The events carry no id: attaching again replays the turn from its start.
     public func attachStream(sessionID: String) -> AsyncThrowingStream<SessionChatEvent, any Error> {
         let client = client
-        return client.streamEvents {
+        return client.streamEvents(recognizesStreamNotActive: true) {
             try HermesClient.checkPathSegment(sessionID)
             return client.makeRequest(
                 method: "GET", path: SidecarPaths.sessionStream(sessionID), accept: "text/event-stream"

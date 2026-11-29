@@ -63,7 +63,10 @@ public struct TranscriptLine: Identifiable, Equatable, Sendable {
 /// the transcript continues in the fork: `activeSessionID` changes, `sessionID` does not.
 ///
 /// With a sidecar, messages go through it (`POST {sidecar}/sessions/{id}/chat/stream`), which runs the turn in
-/// the background, and `load()` attaches to a turn still running so that its reply shows live.
+/// the background, and `load()` attaches to a turn still running so that its reply shows live. A reply whose
+/// connection drops (on iOS, the app suspended in the background) is not an error: the transcript asks the
+/// sidecar whether the turn still runs, attaches to it again if so, and otherwise reads the reply back from the
+/// stored messages. See `follow(_:replyID:userLineID:knownTurn:)`.
 ///
 /// `@Observable` is applied on Apple platforms, see `RemoteSessionList` for why it is left out on Linux.
 @MainActor
@@ -120,6 +123,19 @@ public final class RemoteTranscript: Identifiable {
     private var loadTask: Task<Void, Never>?
     /// Follows a turn attached to by `load()`, until its reply ended and was cleaned up.
     private(set) var attachTask: Task<Void, Never>?
+    /// After a dropped reply stream, the status check is tried once, then once more after each of these delays,
+    /// so that a network not back yet right after the app returns to the foreground gets time.
+    private let statusRetryDelays: [Duration]
+    /// Most times one reply attaches again after its stream dropped, so that a connection that keeps dropping
+    /// does not loop.
+    static let maxReattachments = 5
+    /// Set when a dropped reply could not be settled: the sidecar could not be reached, the stored page could
+    /// not be read, or another reply was already following the turn. The transcript then loads again once no
+    /// reply streams, or, after a "Cannot connect", when the app returns to the foreground.
+    private(set) var needsRefresh = false
+    /// The reply following the turn again after its stream dropped, if any: other replies that drop leave the
+    /// turn to it.
+    private var recoveringReplyID: String?
 
     /// Whether a message is currently streaming.
     public var isSending: Bool {
@@ -138,9 +154,11 @@ public final class RemoteTranscript: Identifiable {
         source: any SessionListing,
         acceptsMessages: Bool = true,
         storedImages: StoredImageLoader? = nil,
-        sidecar: (any TurnStreaming)? = nil
+        sidecar: (any TurnStreaming)? = nil,
+        statusRetryDelays: [Duration] = [.seconds(1), .seconds(3)]
     ) {
         self.storedImages = storedImages
+        self.statusRetryDelays = statusRetryDelays
         self.sessionID = sessionID
         self.title = title
         self.source = source
@@ -321,12 +339,21 @@ public final class RemoteTranscript: Identifiable {
     /// left) is then attached to: its reply shows as it streams, from the events the sidecar buffered, and
     /// `isSending` stays `true` until it ends. `load()` does not wait for it.
     public func load() async {
+        await load(dropping: [])
+    }
+
+    /// Loads the first page, as `load()` does. The local lines in `dropping` are not kept below the page, even
+    /// while a reply streams: the page holds their messages. When the page cannot be read, every line stays.
+    private func load(dropping: Set<String>) async {
+        StreamDiagnostics.log("transcript \(activeSessionID): load (state: \(state), sending: \(isSending))")
         await run { transcript in
             let page = try await transcript.source.listSessionMessages(
                 sessionID: transcript.activeSessionID, limit: Self.pageSize, offset: 0
             )
             // A reply streaming meanwhile is not in the page yet: its lines stay below it.
-            let live = transcript.isSending ? transcript.lines.filter { $0.id.hasPrefix("local-") } : []
+            let live = transcript.isSending
+                ? transcript.lines.filter { $0.id.hasPrefix("local-") && !dropping.contains($0.id) }
+                : []
             transcript.lines = Self.lines(from: page.messages) + live
             transcript.received = page.messages.count
             transcript.hasMore = page.hasMore
@@ -339,11 +366,29 @@ public final class RemoteTranscript: Identifiable {
     /// Attaches to the turn the sidecar runs in the active session, if any. A failed status check is not an
     /// error: the transcript then shows what the instance stored.
     private func attachIfRunning() async {
-        guard let sidecar, !isSending else { return }
+        guard let sidecar, !isSending else {
+            StreamDiagnostics.log(
+                "transcript \(activeSessionID): attach skipped (sidecar: \(sidecar != nil), sending: \(isSending))"
+            )
+            return
+        }
         let sessionID = activeSessionID
-        guard let status = try? await sidecar.activeStreamStatus(sessionID: sessionID), status.isActive,
-              !isSending, sessionID == activeSessionID
-        else { return }
+        let status: SidecarStreamStatus?
+        do {
+            status = try await sidecar.activeStreamStatus(sessionID: sessionID)
+        } catch {
+            StreamDiagnostics.log(
+                "transcript \(sessionID): status check failed, no retry: \(StreamDiagnostics.describe(error))"
+            )
+            status = nil
+        }
+        guard let status, status.isActive, !isSending, sessionID == activeSessionID else {
+            StreamDiagnostics.log(
+                "transcript \(sessionID): not attaching (active: \(status?.isActive.description ?? "unknown"))"
+            )
+            return
+        }
+        StreamDiagnostics.log("transcript \(sessionID): turn running, attaching")
         activeStreamCount += 1
         if activeStreamCount == 1 {
             onStreamingChanged?(true)
@@ -353,18 +398,32 @@ public final class RemoteTranscript: Identifiable {
         lines.append(TranscriptLine(id: replyID, role: "assistant", text: "", date: nil))
         let taskID = UUID()
         let stream = Task {
-            await self.consume(await sidecar.attachStream(sessionID: sessionID), replyID: replyID)
+            await self.follow(
+                await sidecar.attachStream(sessionID: sessionID), replyID: replyID, userLineID: nil, knownTurn: true
+            )
         }
         activeTasks[taskID] = stream
         attachTask = Task {
             await stream.value
             self.activeTasks.removeValue(forKey: taskID)
-            self.activeStreamCount = max(0, self.activeStreamCount - 1)
-            if self.activeStreamCount == 0 {
-                self.onStreamingChanged?(false)
-                self.onReplyEnded?()
-            }
+            self.streamEnded()
             self.attachTask = nil
+        }
+    }
+
+    /// Brings the transcript up to date when the app returns to the foreground. A reply still streaming is left
+    /// alone: if iOS dropped its connection, the stream reports it and the reply picks the turn up again. After a
+    /// "Cannot connect" from a dropped reply, the transcript loads again (attaching to the turn if it still
+    /// runs); otherwise it attaches to a turn that started meanwhile, if any. Does nothing without a sidecar.
+    public func resumeAfterForeground() async {
+        guard sidecar != nil, !isSending else { return }
+        if needsRefresh {
+            StreamDiagnostics.log("transcript \(activeSessionID): foreground, loading again after a dropped reply")
+            needsRefresh = false
+            sendError = nil
+            await load()
+        } else if state == .loaded {
+            await attachIfRunning()
         }
     }
 
@@ -440,10 +499,19 @@ public final class RemoteTranscript: Identifiable {
         activeTasks[taskID] = task
         await task.value
         activeTasks.removeValue(forKey: taskID)
+        streamEnded()
+    }
+
+    /// Counts a reply that stopped streaming. Once none streams, reports it, and loads again if a dropped reply
+    /// left the transcript behind without an error to show.
+    private func streamEnded() {
         activeStreamCount = max(0, activeStreamCount - 1)
-        if activeStreamCount == 0 {
-            onStreamingChanged?(false)
-            onReplyEnded?()
+        guard activeStreamCount == 0 else { return }
+        onStreamingChanged?(false)
+        onReplyEnded?()
+        if needsRefresh, sendError == nil {
+            needsRefresh = false
+            Task { await self.load() }
         }
     }
 
@@ -484,20 +552,186 @@ public final class RemoteTranscript: Identifiable {
         }
         // Through the sidecar the turn runs in the background there, and can be attached to again.
         let events: AsyncThrowingStream<SessionChatEvent, any Error>
+        StreamDiagnostics.log(
+            "transcript \(activeSessionID): sending reply \(replyID.suffix(8)) through \(sidecar != nil ? "sidecar" : "instance")"
+        )
         if let sidecar {
             events = await sidecar.streamChat(sessionID: activeSessionID, message: message, images: images)
         } else {
             events = await source.streamSessionChat(sessionID: activeSessionID, message: message, images: images)
         }
-        await consume(events, replyID: replyID, userLineID: userLineID)
+        await follow(events, replyID: replyID, userLineID: userLineID, knownTurn: false)
     }
 
-    /// Shows the events of a reply on its line as they arrive, then tidies the line once the stream ends.
+    /// How the stream of a reply ended.
+    private enum StreamEnd {
+        /// The stream ended normally, or with a `failed` event already shown.
+        case finished
+        /// The user stopped following the reply.
+        case cancelled
+        /// The connection dropped or timed out. `accepted` is `true` once the server had taken the request.
+        case lost(HermesAPIError, accepted: Bool)
+        /// The sidecar reports no turn to attach to: it ended.
+        case notActive
+        /// Any other failure, shown as is.
+        case failed(HermesAPIError)
+    }
+
+    /// Follows a reply until it ends. Through a sidecar, a dropped connection is not shown as an error at once:
+    /// the sidecar is asked whether the turn still runs (see `turnIsActive(_:)`). A running turn is attached to
+    /// again, and its reply replayed from the start in place of the partial one (the stream carries no event ids
+    /// to resume from). A turn that ended is read back from the stored messages, which replace this reply's local
+    /// lines. "Cannot connect" shows only when the sidecar cannot be reached.
+    ///
+    /// `knownTurn` is `true` for a stream attached to a turn the sidecar reported. A message whose request failed
+    /// before the sidecar answered may never have reached it: if no turn runs, its error shows, and its line stays.
+    private func follow(
+        _ events: AsyncThrowingStream<SessionChatEvent, any Error>,
+        replyID: String,
+        userLineID: String?,
+        knownTurn: Bool
+    ) async {
+        var events = events
+        var knownTurn = knownTurn
+        var reattachments = 0
+        let tag = "transcript \(activeSessionID): reply \(replyID.suffix(8))"
+        defer {
+            if recoveringReplyID == replyID {
+                recoveringReplyID = nil
+            }
+        }
+        while true {
+            let end = await consume(events, replyID: replyID, userLineID: userLineID)
+            switch end {
+            case .finished:
+                StreamDiagnostics.log("\(tag) stream ended")
+                tidy(replyID)
+                return
+            case .cancelled:
+                StreamDiagnostics.log("\(tag) cancelled")
+                tidy(replyID)
+                return
+            case .failed(let error):
+                StreamDiagnostics.log("\(tag) failed, showing error: \(error)")
+                sendError = error.errorDescription ?? "The message could not be sent."
+                tidy(replyID)
+                return
+            case .notActive:
+                StreamDiagnostics.log("\(tag) stream not active, reading the stored reply")
+                await reloadAfterTurn(replyID: replyID, userLineID: userLineID)
+                return
+            case .lost(let error, let accepted):
+                let turnExisted = knownTurn || accepted
+                guard let sidecar, reattachments < Self.maxReattachments, !Task.isCancelled else {
+                    StreamDiagnostics.log("\(tag) lost (\(error)), showing error")
+                    sendError = error.errorDescription ?? "The message could not be sent."
+                    tidy(replyID)
+                    return
+                }
+                if let other = recoveringReplyID, other != replyID {
+                    StreamDiagnostics.log("\(tag) lost, another reply follows the turn: refreshing later")
+                    needsRefresh = true
+                    tidy(replyID)
+                    return
+                }
+                recoveringReplyID = replyID
+                StreamDiagnostics.log("\(tag) lost (\(error), accepted: \(accepted)), checking the turn")
+                switch await turnIsActive(sidecar) {
+                case nil:
+                    tidy(replyID)
+                    return
+                case .failure(let statusError)?:
+                    StreamDiagnostics.log("\(tag) sidecar unreachable, showing error: \(statusError)")
+                    sendError = statusError.errorDescription ?? "The message could not be sent."
+                    needsRefresh = turnExisted
+                    tidy(replyID)
+                    return
+                case .success(true)?:
+                    StreamDiagnostics.log("\(tag) turn still runs, attaching again")
+                    reattachments += 1
+                    knownTurn = true
+                    resetReply(id: replyID)
+                    events = await sidecar.attachStream(sessionID: activeSessionID)
+                case .success(false)?:
+                    if turnExisted {
+                        StreamDiagnostics.log("\(tag) turn ended, reading the stored reply")
+                        await reloadAfterTurn(replyID: replyID, userLineID: userLineID)
+                    } else {
+                        StreamDiagnostics.log("\(tag) no turn and the message was not accepted, showing error")
+                        sendError = error.errorDescription ?? "The message could not be sent."
+                        tidy(replyID)
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    /// Whether the turn of the active session still runs, from the sidecar: tried once, then once more after each
+    /// of `statusRetryDelays`. `nil` when cancelled; the last error when every try failed.
+    private func turnIsActive(_ sidecar: any TurnStreaming) async -> Result<Bool, HermesAPIError>? {
+        var lastError = HermesAPIError.network
+        for delay in [Duration.zero] + statusRetryDelays {
+            if delay > .zero {
+                do {
+                    try await Task.sleep(for: delay)
+                } catch {
+                    return nil
+                }
+            }
+            do {
+                return .success(try await sidecar.activeStreamStatus(sessionID: activeSessionID).isActive)
+            } catch is CancellationError {
+                return nil
+            } catch {
+                lastError = HermesAPIError.from(error)
+            }
+        }
+        return .failure(lastError)
+    }
+
+    /// The turn of a reply ended while its stream was down: the reply is read back from the stored messages, in
+    /// place of the reply's local lines. If the page cannot be read, the lines stay and a refresh is due.
+    private func reloadAfterTurn(replyID: String, userLineID: String?) async {
+        let dropped = Set([replyID] + (userLineID.map { [$0] } ?? []))
+        await load(dropping: dropped)
+        if lines.contains(where: { dropped.contains($0.id) }) {
+            needsRefresh = true
+            tidy(replyID)
+        }
+    }
+
+    /// Empties a reply before its turn is replayed from the start.
+    private func resetReply(id: String) {
+        guard let index = lines.firstIndex(where: { $0.id == id }) else { return }
+        let line = lines[index]
+        lines[index] = TranscriptLine(
+            id: line.id, role: line.role, text: "", date: line.date,
+            images: line.images, notice: line.notice, steps: [], isQueued: line.isQueued
+        )
+    }
+
+    /// Settles a reply that stopped streaming: a tool still marked as running will not report back, and an
+    /// empty reply is removed.
+    private func tidy(_ replyID: String) {
+        updateSteps(of: replyID) { steps in
+            for index in steps.indices where steps[index].status == .running {
+                steps[index].status = .done
+            }
+        }
+        if let index = lines.firstIndex(where: { $0.id == replyID }), lines[index].text.isEmpty,
+           lines[index].steps.isEmpty
+        {
+            lines.remove(at: index)
+        }
+    }
+
+    /// Shows the events of a reply on its line as they arrive, and says how the stream ended.
     private func consume(
         _ events: AsyncThrowingStream<SessionChatEvent, any Error>,
         replyID: String,
-        userLineID: String? = nil
-    ) async {
+        userLineID: String?
+    ) async -> StreamEnd {
         do {
             for try await event in events {
                 switch event {
@@ -518,6 +752,7 @@ public final class RemoteTranscript: Identifiable {
                         setReply(id: replyID) { _ in content }
                     }
                 case .failed(let reason):
+                    StreamDiagnostics.log("transcript \(activeSessionID): reply \(replyID.suffix(8)) got a failed event")
                     sendError = reason
                 case .toolStarted(let name, let preview, let arguments):
                     if let userLineID, let index = lines.firstIndex(where: { $0.id == userLineID }) {
@@ -543,20 +778,19 @@ public final class RemoteTranscript: Identifiable {
             }
         } catch is CancellationError {
             // Stopped by the user: keep what was received.
-        } catch {
-            sendError = HermesAPIError.from(error).errorDescription ?? "The message could not be sent."
-        }
-        // A tool still marked as running when the reply ends will not report back on this stream.
-        updateSteps(of: replyID) { steps in
-            for index in steps.indices where steps[index].status == .running {
-                steps[index].status = .done
+            return .cancelled
+        } catch let error as ChatStreamError {
+            switch error {
+            case .notActive:
+                return .notActive
+            case .interrupted(let underlying):
+                return .lost(underlying, accepted: true)
             }
+        } catch {
+            let apiError = HermesAPIError.from(error)
+            return apiError == .network || apiError == .timeout ? .lost(apiError, accepted: false) : .failed(apiError)
         }
-        if let index = lines.firstIndex(where: { $0.id == replyID }), lines[index].text.isEmpty,
-           lines[index].steps.isEmpty
-        {
-            lines.remove(at: index)
-        }
+        return .finished
     }
 
     // The live steps of a reply are kept on its own line, above its text. Inserting a separate line while the

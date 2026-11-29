@@ -69,23 +69,56 @@ public struct HermesClient: Sendable {
     /// Sends the request `build` returns and streams the session chat events of its SSE response, in order,
     /// until `done` or the end of the response. Shared with `SidecarClient`, whose streams carry the same
     /// events. Cancelling the consuming task, or leaving the loop, cancels the request and finishes the
-    /// stream without an error; other failures finish it with a `HermesAPIError`. Never retried.
+    /// stream without an error. Never retried.
+    ///
+    /// Other failures finish the stream with a `HermesAPIError`, except two that a sidecar turn recovers from:
+    /// a dropped or timed out connection once the server answered with a 2xx status finishes it with
+    /// `ChatStreamError.interrupted`, and, with `recognizesStreamNotActive`, a `404 stream_not_active`
+    /// finishes it with `ChatStreamError.notActive`.
     func streamEvents(
+        recognizesStreamNotActive: Bool = false,
         _ build: @escaping @Sendable () throws -> URLRequest
     ) -> AsyncThrowingStream<SessionChatEvent, any Error> {
         let session = session
         return AsyncThrowingStream { continuation in
             let task = Task {
+                var label = "stream"
+                var eventCount = 0
+                // Set once the server answered with a 2xx status: the turn was accepted.
+                var accepted = false
                 do {
                     let request = try build()
+                    label = "\(request.httpMethod ?? "GET") \(request.url?.path() ?? "?")"
+                    StreamDiagnostics.log("\(label): request sent")
                     #if canImport(Darwin)
                         let (bytes, response) = try await session.bytes(for: request)
+                        StreamDiagnostics.log(
+                            "\(label): response \((response as? HTTPURLResponse)?.statusCode ?? -1)"
+                        )
+                        if recognizesStreamNotActive, (response as? HTTPURLResponse)?.statusCode == 404,
+                           Self.isStreamNotActive(try await Self.prefix(of: bytes))
+                        {
+                            throw ChatStreamError.notActive
+                        }
                         try Self.validate(response, requestURL: request.url)
-                        try await Self.forEachSessionEvent(in: bytes) { continuation.yield($0) }
+                        accepted = true
+                        try await Self.forEachSessionEvent(in: bytes) {
+                            eventCount += 1
+                            if eventCount == 1 {
+                                StreamDiagnostics.log("\(label): first event received")
+                            }
+                            continuation.yield($0)
+                        }
                     #else
                         // Linux (tests only): URLSession.bytes is unavailable, so the body is buffered.
                         let (data, response) = try await session.data(for: request)
+                        if recognizesStreamNotActive, (response as? HTTPURLResponse)?.statusCode == 404,
+                           Self.isStreamNotActive(data)
+                        {
+                            throw ChatStreamError.notActive
+                        }
                         try Self.validate(response, requestURL: request.url)
+                        accepted = true
                         let bytes = AsyncThrowingStream<UInt8, any Error> { source in
                             for byte in data {
                                 source.yield(byte)
@@ -94,18 +127,49 @@ public struct HermesClient: Sendable {
                         }
                         try await Self.forEachSessionEvent(in: bytes) { continuation.yield($0) }
                     #endif
+                    StreamDiagnostics.log("\(label): finished after \(eventCount) events")
                     continuation.finish()
+                } catch let error as ChatStreamError {
+                    StreamDiagnostics.log("\(label): \(error)")
+                    continuation.finish(throwing: error)
                 } catch is CancellationError {
+                    StreamDiagnostics.log("\(label): task cancelled after \(eventCount) events")
                     continuation.finish()
                 } catch let error as URLError where error.code == .cancelled {
+                    StreamDiagnostics.log(
+                        "\(label): URLError cancelled after \(eventCount) events, finished without error"
+                    )
                     continuation.finish()
                 } catch {
-                    continuation.finish(throwing: HermesAPIError.from(error))
+                    let apiError = HermesAPIError.from(error)
+                    let dropped = accepted && (apiError == .network || apiError == .timeout)
+                    StreamDiagnostics.log(
+                        "\(label): failed after \(eventCount) events"
+                            + (dropped ? " (accepted, interrupted)" : "") + ": \(StreamDiagnostics.describe(error))"
+                    )
+                    continuation.finish(throwing: dropped ? ChatStreamError.interrupted(apiError) : apiError)
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
+
+    /// `true` for the sidecar's `stream_not_active` error body.
+    static func isStreamNotActive(_ body: Data) -> Bool {
+        SidecarErrorBody.code(in: body) == "stream_not_active"
+    }
+
+    #if canImport(Darwin)
+        /// The first bytes of an error response body, enough for an error object.
+        private static func prefix(of bytes: URLSession.AsyncBytes) async throws -> Data {
+            var data = Data()
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count >= 16_384 { break }
+            }
+            return data
+        }
+    #endif
 
     /// Parses the named events of a session chat stream and emits each one that a transcript shows,
     /// until `done`.

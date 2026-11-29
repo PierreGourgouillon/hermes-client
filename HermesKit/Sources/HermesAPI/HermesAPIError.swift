@@ -52,6 +52,12 @@ extension HermesAPIError {
         if let apiError = error as? HermesAPIError {
             return apiError
         }
+        if let streamError = error as? ChatStreamError {
+            switch streamError {
+            case .interrupted(let underlying): return underlying
+            case .notActive: return .notFound
+            }
+        }
         if let urlError = error as? URLError {
             return urlError.code == .timedOut ? .timeout : .network
         }
