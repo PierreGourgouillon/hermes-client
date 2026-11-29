@@ -61,6 +61,11 @@ struct ConversationsView: View {
         }
         // ⌘N in the menu bar, see `NewConversationCommand`.
         .focusedSceneValue(\.newConversation, newConversationAction)
+        // The widget's link. On a cold start it arrives once this view is on screen.
+        .onOpenURL { url in
+            guard AppLink(url: url) == .newConversation else { return }
+            showNewConversation()
+        }
         .sheet(isPresented: $isShowingSettings) {
             SettingsView(appState: appState, canCancel: true)
         }
@@ -251,6 +256,18 @@ struct ConversationsView: View {
         Task {
             do {
                 try await browser.createConversation(inProject: projectID)
+            } catch {
+                failure = "The conversation could not be started. \(Self.reason(error))"
+            }
+        }
+    }
+
+    /// An empty conversation in no project, over whatever was shown (the settings sheet included).
+    private func showNewConversation() {
+        isShowingSettings = false
+        Task {
+            do {
+                try await browser.showNewConversation()
             } catch {
                 failure = "The conversation could not be started. \(Self.reason(error))"
             }

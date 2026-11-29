@@ -45,12 +45,39 @@ let project = Project(
                 "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
                 "UILaunchScreen": [:],
                 "NSCameraUsageDescription": "Take a photo to send in a message.",
+                // `hermes://` links, opened by the widget (`AppLink` in HermesChat).
+                "CFBundleURLTypes": [
+                    [
+                        "CFBundleURLName": "\(bundleIdPrefix)",
+                        "CFBundleURLSchemes": ["hermes"],
+                    ],
+                ],
             ]),
             sources: ["App/Sources/**"],
             resources: ["App/Resources/**"],
             dependencies: [
                 .package(product: "HermesAPI"),
                 .package(product: "HermesSecurity"),
+                .package(product: "HermesChat"),
+                .target(name: "HermesWidget"),
+            ]
+        ),
+        .target(
+            name: "HermesWidget",
+            destinations: [.iPhone, .iPad, .mac],
+            product: .appExtension,
+            bundleId: "\(bundleIdPrefix).widget",
+            deploymentTargets: deploymentTargets,
+            infoPlist: .extendingDefault(with: [
+                "CFBundleDisplayName": "Hermes",
+                "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
+                "NSExtension": [
+                    "NSExtensionPointIdentifier": "com.apple.widgetkit-extension",
+                ],
+            ]),
+            sources: ["Widget/Sources/**"],
+            resources: ["Widget/Resources/**"],
+            dependencies: [
                 .package(product: "HermesChat"),
             ]
         ),
