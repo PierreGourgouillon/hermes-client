@@ -27,8 +27,21 @@ struct ChatView: View {
     @FocusState private var isComposerFocused: Bool
     /// `false` while the reader is scrolled away from the newest line: shows the scroll-to-bottom button.
     @State private var isAtBottom = true
-    /// Top of the composer inset on screen: the visible part of the transcript ends there.
-    @State private var composerTop = CGFloat.greatestFiniteMagnitude
+    /// The transcript's last reported scroll geometry, `nil` until it is laid out.
+    @State private var metrics: ScrollMetrics?
+    /// Set while the transcript scrolls to follow its end (the keyboard opened): the scroll-to-bottom button
+    /// stays hidden until the scroll stops.
+    @State private var isFollowingEnd = false
+    /// The transcript's scroll phase: whether the reader's finger, or the glide after a flick, moves it.
+    @State private var scrollPhase = ScrollPhase.idle
+    /// Where the reader's drag started, while the keyboard is open: dragging towards older lines from
+    /// there hides it, as in Messages.
+    @State private var dragStartOffset: Double?
+    /// Stops the transcript's glide after a flick, so the scroll-to-bottom button acts at once.
+    @State private var glide = ScrollGlide()
+
+    /// Id of the invisible line under the last message, padding included: the end of the content.
+    private static let endID = "transcript-end"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -51,19 +64,68 @@ struct ChatView: View {
                 .padding()
                 .readableWidth()
 
-                ScrollBottomMarker(visibleEnd: composerTop, isAtBottom: $isAtBottom) {
-                    scrollToEnd(animation: .smooth(duration: 0.25))
-                }
+                // Outside the lazy stack, so it is always laid out, and full width, so a scroll to it never
+                // moves the lines sideways.
+                Color.clear
+                    .frame(maxWidth: .infinity, minHeight: 1, maxHeight: 1)
+                    .id(Self.endID)
+                    .background(ScrollGlideAnchor(glide: glide))
             }
             // Before the inset, so a tap on the composer does not hide the keyboard.
             .dismissesKeyboard($isComposerFocused)
             .scrollPosition($position, anchor: .top)
+            // One source for where the reader stands. The container is the part between the navigation bar
+            // and the composer (and keyboard), so the keyboard opening shows here as a shorter container.
+            .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
+                ScrollMetrics(
+                    contentHeight: geometry.contentSize.height,
+                    offset: geometry.contentOffset.y,
+                    containerHeight: geometry.containerSize.height,
+                    topInset: geometry.contentInsets.top,
+                    bottomInset: geometry.contentInsets.bottom
+                )
+            } action: { old, new in
+                metrics = new
+                // Dragging back towards older lines hides the keyboard.
+                if let start = dragStartOffset, ScrollEdge.isDraggingBack(from: start, to: new.offset) {
+                    dragStartOffset = nil
+                    isComposerFocused = false
+                }
+                // The keyboard opened or closed, the composer grew, or the content stopped fitting while the
+                // reader was at the end: keep the newest line just above the composer, and never leave the
+                // content scrolled past its end. Not while the reader's finger or a glide moves the transcript:
+                // the scroll view settles back within its bounds by itself when they stop.
+                let isReaderScrolling = scrollPhase == .interacting || scrollPhase == .decelerating
+                switch isReaderScrolling ? .none : ScrollEdge.follow(from: old, to: new) {
+                case .end:
+                    isFollowingEnd = true
+                    scrollToEnd(animation: .smooth(duration: 0.25))
+                case .top:
+                    withAnimation(.smooth(duration: 0.25)) {
+                        position.scrollTo(edge: .top)
+                    }
+                case .none:
+                    break
+                }
+                if new.isNearBottom {
+                    isFollowingEnd = false
+                }
+                updateIsAtBottom()
+            }
             .onScrollPhaseChange { _, phase in
+                scrollPhase = phase
+                dragStartOffset = phase == .interacting && isComposerFocused ? metrics?.offset : nil
                 switch phase {
                 case .interacting:
                     // The reader took over: a scroll to the end under way is not finished.
                     endRetries = 0
+                    isFollowingEnd = false
+                    updateIsAtBottom()
                 case .idle:
+                    if isFollowingEnd {
+                        isFollowingEnd = false
+                        updateIsAtBottom()
+                    }
                     // A scroll to the end that stopped short goes on from there.
                     if endRetries > 0 {
                         if isAtBottom {
@@ -179,9 +241,13 @@ private extension ChatView {
             )
         }
         .readableWidth()
-        .reportsTop($composerTop)
         .scrollToBottomButton(isVisible: !isAtBottom) {
             endRetries = 2
+            // SwiftUI ignores a scroll asked for while the transcript still glides after a flick: the glide
+            // is stopped, and the scroll to the end goes on as soon as it is idle (see `endRetries`).
+            if scrollPhase == .decelerating {
+                glide.stop()
+            }
             scrollToEnd(animation: .smooth(duration: 0.35))
         }
     }
@@ -243,15 +309,20 @@ private extension ChatView {
     }
 
     /// Scrolls to the end of the transcript in one move, so it can be animated: the bottom of the newest
-    /// line comes just above the composer, however tall the line is.
+    /// line, with the padding under it, comes just above the composer, however tall the line is.
     ///
     /// Setting the position to the value it already holds does nothing. After a scroll to the bottom edge
-    /// that the reader has not moved from, the bottom of the last line is asked for instead.
+    /// that the reader has not moved from, the end marker under the last line is asked for instead.
+    ///
+    /// Content that fits in the visible part is left where it is: there is nothing to scroll, and a scroll
+    /// to a line or an edge then moves the content out of its bounds, on both axes, where it stays (lines
+    /// shifted sideways or down, or not drawn at all). If the content outgrows the screen afterwards, the
+    /// geometry change scrolls it.
     func scrollToEnd(animation: Animation?) {
-        guard let lastID = transcript.lines.last?.id else { return }
+        guard !transcript.lines.isEmpty, metrics?.fitsInView != true else { return }
         var target = position
         if target.edge == .bottom {
-            target.scrollTo(id: lastID, anchor: .bottom)
+            target.scrollTo(id: Self.endID, anchor: .bottom)
         } else {
             target.scrollTo(edge: .bottom)
         }
@@ -263,13 +334,29 @@ private extension ChatView {
     /// Opens the transcript on its newest line. The lazy stack estimates the height of rows it has not
     /// laid out yet, so the first jump can stop short: the end is asked for twice more, each time with a
     /// different value so the position changes.
+    ///
+    /// A conversation shorter than the screen stops after the scroll to the bottom edge, which keeps the
+    /// content in its bounds: asking for the end marker there would push the lines down, out of the scroll
+    /// view's bounds.
     func scrollToNewest() async {
         guard let lastID = transcript.lines.last?.id else { return }
         position.scrollTo(id: lastID, anchor: .top)
         try? await Task.sleep(for: .milliseconds(10))
         position.scrollTo(edge: .bottom)
         try? await Task.sleep(for: .milliseconds(10))
-        position.scrollTo(id: lastID, anchor: .bottom)
+        if metrics?.fitsInView != true {
+            position.scrollTo(id: Self.endID, anchor: .bottom)
+        }
+    }
+
+    /// Shows the scroll-to-bottom button when the end of the transcript is out of view, except while the
+    /// transcript is scrolling to follow it.
+    func updateIsAtBottom() {
+        let atBottom = isFollowingEnd || (metrics?.isNearBottom ?? true)
+        guard atBottom != isAtBottom else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            isAtBottom = atBottom
+        }
     }
 
     /// Loading, streaming and failure state, above the transcript.
