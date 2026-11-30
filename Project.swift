@@ -17,6 +17,33 @@ let developmentTeam: String = if case let .string(value) = Environment.developme
     "S4J5D3N22R"
 }
 
+/// Push notifications (`TUIST_PUSH_NOTIFICATIONS=1`, e.g. in an untracked `mise.local.toml`). Off by default:
+/// the push entitlement needs an App ID with the Push Notifications capability, which the default team's App ID
+/// and the ad hoc signed CI builds do not have. When on, the app target gets the `aps-environment` entitlement
+/// (`development` in Debug, `production` in Release) and the Info.plist key `HermesAPSEnvironment`, which shows
+/// the Notifications setting.
+let pushNotifications = Environment.pushNotifications.getBoolean(default: false)
+
+/// Info.plist keys added for push notifications only.
+let pushInfoPlist: [String: Plist.Value] = pushNotifications
+    ? ["HermesAPSEnvironment": "$(APS_ENVIRONMENT)"]
+    : [:]
+
+/// App target settings for push notifications. iOS and macOS use different entitlement keys, and mixing them in
+/// one file can break signing, so each SDK gets its own file.
+let pushSettings: Settings? = pushNotifications
+    ? .settings(
+        base: [
+            "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": "App/Hermes-iOS.entitlements",
+            "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": "App/Hermes-iOS.entitlements",
+            "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": "App/Hermes-macOS.entitlements",
+        ],
+        // A build run from Xcode gets sandbox tokens, an exported Release archive production ones.
+        debug: ["APS_ENVIRONMENT": "development"],
+        release: ["APS_ENVIRONMENT": "production"]
+    )
+    : nil
+
 let project = Project(
     name: "Hermes",
     options: .options(
@@ -76,7 +103,7 @@ let project = Project(
                         "CFBundleURLSchemes": ["hermes"],
                     ],
                 ],
-            ])
+            ].merging(pushInfoPlist) { _, push in push }),
             sources: ["App/Sources/**"],
             resources: ["App/Resources/**"],
             dependencies: [
@@ -86,7 +113,8 @@ let project = Project(
                 .package(product: "HermesVoice"),
                 .package(product: "HermesSpeech"),
                 .target(name: "HermesWidget"),
-            ]
+            ],
+            settings: pushSettings
         ),
         .target(
             name: "HermesWidget",
