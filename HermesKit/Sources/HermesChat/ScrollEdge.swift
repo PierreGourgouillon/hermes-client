@@ -38,13 +38,19 @@ public enum ScrollEdge {
     ///
     /// Content that still fits is otherwise left alone: it has nowhere to scroll, and asking a scroll view
     /// to bring its end to the bottom then moves the content out of its bounds.
-    public static func follow(from old: ScrollMetrics, to new: ScrollMetrics) -> ScrollFollow {
+    ///
+    /// `followsGrowth` is `false` when nothing is arriving (no reply streams): content that stops fitting then
+    /// grew because the reader unfolded a block, and the transcript stays where the reader is looking.
+    public static func follow(
+        from old: ScrollMetrics, to new: ScrollMetrics, followsGrowth: Bool = true
+    ) -> ScrollFollow {
         let resized = abs(new.visibleHeight - old.visibleHeight) > 0.5
         if resized, new.offset > new.endOffset + 0.5 {
             return new.fitsInView ? .top : .end
         }
         guard old.isNearBottom, !new.fitsInView, !new.isNearBottom else { return .none }
-        return new.visibleHeight < old.visibleHeight || old.fitsInView ? .end : .none
+        let stoppedFitting = old.fitsInView && followsGrowth
+        return new.visibleHeight < old.visibleHeight || stoppedFitting ? .end : .none
     }
 }
 

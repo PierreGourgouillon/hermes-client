@@ -58,21 +58,28 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     ForEach(transcript.lines) { line in
-                        if let notice = line.notice {
-                            if line.isReminder {
-                                // The agent's reply right below says the reminder: nothing to unfold.
-                                NoticeRow(label: notice, details: "", systemImage: "bell")
+                        Group {
+                            if let notice = line.notice {
+                                if line.isReminder {
+                                    // The agent's reply right below says the reminder: nothing to unfold.
+                                    NoticeRow(label: notice, details: "", systemImage: "bell")
+                                } else {
+                                    NoticeRow(label: notice, details: line.text)
+                                }
                             } else {
-                                NoticeRow(label: notice, details: line.text)
+                                MessageRow(line: line, storedImages: transcript.storedImages)
                             }
-                        } else {
-                            MessageRow(line: line, storedImages: transcript.storedImages)
                         }
+                        // Side padding and column width on each row, not on the stack: every row then spans the
+                        // scroll view from its leading edge. When the content above changes height, the scroll
+                        // view keeps the row it tracks in place by its top-leading corner, which moved the
+                        // whole transcript sideways by the padding while rows started inset.
+                        .padding(.horizontal)
+                        .readableWidth()
                     }
                 }
                 .scrollTargetLayout()
-                .padding()
-                .readableWidth()
+                .padding(.vertical)
 
                 // Outside the lazy stack, so it is always laid out, and full width, so a scroll to it never
                 // moves the lines sideways.
@@ -106,7 +113,9 @@ struct ChatView: View {
                 // content scrolled past its end. Not while the reader's finger or a glide moves the transcript:
                 // the scroll view settles back within its bounds by itself when they stop.
                 let isReaderScrolling = scrollPhase == .interacting || scrollPhase == .decelerating
-                switch isReaderScrolling ? .none : ScrollEdge.follow(from: old, to: new) {
+                // Growth follows the end only while something arrives: a block the reader unfolds stays put.
+                let followsGrowth = transcript.isSending || endRetries > 0
+                switch isReaderScrolling ? .none : ScrollEdge.follow(from: old, to: new, followsGrowth: followsGrowth) {
                 case .end:
                     isFollowingEnd = true
                     scrollToEnd(animation: .smooth(duration: 0.25))
@@ -119,6 +128,12 @@ struct ChatView: View {
                 }
                 if new.isNearBottom {
                     isFollowingEnd = false
+                }
+                // Content that fits shows the same whether held by its top or its bottom edge. Held by the
+                // bottom, a block the reader unfolds would push the lines above it up, the tapped header with
+                // them: hold it by the top. A reply that makes it stop fitting follows the end as before.
+                if new.fitsInView, position.edge == .bottom, !isReaderScrolling {
+                    position.scrollTo(edge: .top)
                 }
                 updateIsAtBottom()
             }
@@ -559,7 +574,8 @@ struct NoticeRow: View {
     private var expandable: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
-                withAnimation(.snappy) { isExpanded.toggle() }
+                // Not animated: see `ActivityView`. Only the chevron turns.
+                isExpanded.toggle()
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: systemImage)
@@ -568,6 +584,7 @@ struct NoticeRow: View {
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold))
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .animation(.snappy, value: isExpanded)
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
