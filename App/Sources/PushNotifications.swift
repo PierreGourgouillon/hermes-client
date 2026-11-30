@@ -88,23 +88,23 @@ final class AppDelegate: NSObject {
 #endif
 
 extension AppDelegate: UNUserNotificationCenterDelegate {
+    // Both run on the main actor, like the rest of the delegate: the system's completion handler is then
+    // called on the main thread too, which UIKit expects after a tap.
+
     /// A notification while the app is in front: no banner when a window shows its conversation.
-    nonisolated func userNotificationCenter(
+    func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let link = AppLink(notificationUserInfo: notification.request.content.userInfo)
-        let present = await MainActor.run { router.shouldPresentNotification(for: link) }
-        return present ? [.banner, .sound, .list] : []
+        return router.shouldPresentNotification(for: link) ? [.banner, .sound, .list] : []
     }
 
     /// A tapped notification opens its conversation, also when it launched the app.
-    nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
-    ) async {
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
             let link = AppLink(notificationUserInfo: response.notification.request.content.userInfo)
         else { return }
-        await MainActor.run { open(link) }
+        open(link)
     }
 }
 
