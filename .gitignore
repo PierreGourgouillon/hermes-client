@@ -101,3 +101,6 @@ Config/Local*.xcconfig
 *.xcworkspace
 Derived/
 .tuist-bin/
+
+## mise: per-machine overrides (signing team, bundle id)
+mise.local.toml

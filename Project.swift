@@ -1,10 +1,21 @@
 import ProjectDescription
 
-let bundleIdPrefix = "dev.mtmcapital.hermes"
+/// Bundle identifier of the app. Override it with `TUIST_BUNDLE_ID_PREFIX`
+/// (e.g. in an untracked `mise.local.toml`) to sign with another team.
+let bundleIdPrefix: String = if case let .string(value) = Environment.bundleIdPrefix, !value.isEmpty {
+    value
+} else {
+    "dev.mtmcapital.hermes"
+}
 let deploymentTargets: DeploymentTargets = .multiplatform(iOS: "27.0", macOS: "27.0")
 
-/// Apple Developer team used for automatic code signing.
-let developmentTeam = "S4J5D3N22R"
+/// Apple Developer team used for automatic code signing. Override it with
+/// `TUIST_DEVELOPMENT_TEAM` (e.g. in an untracked `mise.local.toml`).
+let developmentTeam: String = if case let .string(value) = Environment.developmentTeam, !value.isEmpty {
+    value
+} else {
+    "S4J5D3N22R"
+}
 
 let project = Project(
     name: "Hermes",
@@ -65,7 +76,7 @@ let project = Project(
                         "CFBundleURLSchemes": ["hermes"],
                     ],
                 ],
-            ]),
+            ])
             sources: ["App/Sources/**"],
             resources: ["App/Resources/**"],
             dependencies: [
