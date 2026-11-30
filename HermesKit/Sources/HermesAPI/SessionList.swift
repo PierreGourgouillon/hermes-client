@@ -24,6 +24,10 @@ public struct RemoteSession: Sendable, Equatable, Identifiable, Decodable {
     /// Where the session was created: `api_server` for this app and other API clients, `local` for the
     /// web dashboard, `tui`, `cli`, a messaging platform, and so on. `nil` when the instance does not say.
     public let source: String?
+    /// The session this one was forked from, or `nil`.
+    public let parentSessionID: String?
+    /// The start of the session's first user message, as the instance lists it, or `nil`.
+    public let preview: String?
 
     public init(
         id: String,
@@ -31,7 +35,9 @@ public struct RemoteSession: Sendable, Equatable, Identifiable, Decodable {
         startedAt: Date? = nil,
         lastActive: Date? = nil,
         pinned: Bool = false,
-        source: String? = nil
+        source: String? = nil,
+        parentSessionID: String? = nil,
+        preview: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -39,6 +45,8 @@ public struct RemoteSession: Sendable, Equatable, Identifiable, Decodable {
         self.lastActive = lastActive
         self.pinned = pinned
         self.source = source
+        self.parentSessionID = parentSessionID
+        self.preview = preview
     }
 
     /// Whether the API accepts new messages in this session. The instance refuses API messages in a
@@ -58,7 +66,8 @@ public struct RemoteSession: Sendable, Equatable, Identifiable, Decodable {
         case id, title
         case startedAt = "started_at"
         case lastActive = "last_active"
-        case pinned, source
+        case pinned, source, preview
+        case parentSessionID = "parent_session_id"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -70,6 +79,8 @@ public struct RemoteSession: Sendable, Equatable, Identifiable, Decodable {
         lastActive = try container.decodeIfPresent(Double.self, forKey: .lastActive).map(Date.init(timeIntervalSince1970:))
         pinned = Self.flag(in: container, forKey: .pinned)
         source = try container.decodeIfPresent(String.self, forKey: .source)
+        parentSessionID = try container.decodeIfPresent(String.self, forKey: .parentSessionID)
+        preview = try container.decodeIfPresent(String.self, forKey: .preview)
     }
 
     /// The instance stores flags as SQLite integers (0/1); booleans are accepted too.
