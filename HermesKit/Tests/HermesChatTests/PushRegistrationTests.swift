@@ -336,6 +336,50 @@ struct PushRegistrationTests {
         #expect(test.storage.state == PushRegistrationState(isEnabled: false))
     }
 
+    @Test("on launch, a permission never asked (app reinstalled) turns the toggle off without asking")
+    func launchNotDetermined() async {
+        let test = PushRegistrationTests(
+            state: PushRegistrationState(isEnabled: true, token: Self.token, sidecarURL: Self.sidecar.absoluteString),
+            authorization: .notDetermined
+        )
+        let registration = test.makeRegistration()
+
+        await registration.refresh()
+
+        #expect(!registration.isEnabled)
+        #expect(await test.authorizer.requests == 0)
+        #expect(test.registrar.count == 0)
+        #expect(await test.log.calls == [Self.unregistered()])
+        #expect(test.storage.state == PushRegistrationState(isEnabled: false))
+    }
+
+    @Test("a token that arrives after the sidecar was removed is not registered")
+    func tokenWithoutSidecar() async {
+        let test = PushRegistrationTests(state: PushRegistrationState(isEnabled: true))
+        let registration = test.makeRegistration(sidecarURL: nil)
+
+        await registration.didRegister(deviceToken: Self.tokenData)
+
+        #expect(await test.log.calls.isEmpty)
+        #expect(test.storage.state?.token == nil)
+    }
+
+    @Test("turning off then on again unregisters the token, then registers it again")
+    func offThenOn() async {
+        let test = PushRegistrationTests(state: PushRegistrationState(
+            isEnabled: true, token: Self.token, sidecarURL: Self.sidecar.absoluteString))
+        let registration = test.makeRegistration()
+
+        await registration.setEnabled(false)
+        await registration.setEnabled(true)
+        await registration.didRegister(deviceToken: Self.tokenData)
+
+        #expect(registration.isEnabled)
+        #expect(await test.log.calls == [Self.unregistered(), Self.registered()])
+        #expect(test.storage.state == PushRegistrationState(
+            isEnabled: true, token: Self.token, sidecarURL: Self.sidecar.absoluteString))
+    }
+
     @Test("on launch with the toggle off nothing happens")
     func launchOff() async {
         let test = PushRegistrationTests(state: nil)
