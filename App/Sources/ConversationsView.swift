@@ -28,6 +28,13 @@ struct ConversationsView: View {
     @State private var sidebarPath: [SidebarItem] = []
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(AppLinkRouter.self) private var router
+    #if os(macOS)
+        /// `true` for the key window, the one that opens links.
+        @Environment(\.appearsActive) private var appearsActive
+    #else
+        @Environment(\.scenePhase) private var scenePhase
+    #endif
 
     private var isCompact: Bool {
         #if os(iOS)
@@ -61,11 +68,15 @@ struct ConversationsView: View {
         }
         // ⌘N in the menu bar, see `NewConversationCommand`.
         .focusedSceneValue(\.newConversation, newConversationAction)
-        // The widget's link. On a cold start it arrives once this view is on screen.
+        // The widget's link (on a cold start it arrives once this view is on screen) goes through the router,
+        // like a tapped notification's.
         .onOpenURL { url in
-            guard AppLink(url: url) == .newConversation else { return }
-            showNewConversation()
+            if let link = AppLink(url: url) {
+                router.open(link)
+            }
         }
+        .onChange(of: router.pendingLink, initial: true) { takeLink() }
+        .onChange(of: opensLinks) { takeLink() }
         .sheet(isPresented: $isShowingSettings) {
             SettingsView(appState: appState, canCancel: true)
         }
@@ -258,6 +269,37 @@ struct ConversationsView: View {
                 try await browser.createConversation(inProject: projectID)
             } catch {
                 failure = "The conversation could not be started. \(Self.reason(error))"
+            }
+        }
+    }
+
+    /// Whether this window opens the links of the router: the key window on macOS, a window in front on iOS.
+    private var opensLinks: Bool {
+        #if os(macOS)
+            appearsActive
+        #else
+            scenePhase == .active
+        #endif
+    }
+
+    /// Opens the router's pending link, if this window is the one that opens links.
+    private func takeLink() {
+        guard opensLinks, let link = router.takePendingLink() else { return }
+        switch link {
+        case .newConversation:
+            showNewConversation()
+        case .conversation(let sessionID):
+            openConversation(sessionID)
+        }
+    }
+
+    /// The conversation of a tapped notification, over whatever was shown (the settings sheet included). After a
+    /// cold start it may not be loaded yet: the browser fetches it first.
+    private func openConversation(_ sessionID: String) {
+        isShowingSettings = false
+        Task {
+            if await !browser.openLinkedSession(sessionID) {
+                failure = "The conversation of this notification could not be opened."
             }
         }
     }

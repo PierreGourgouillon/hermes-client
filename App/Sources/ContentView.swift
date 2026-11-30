@@ -6,6 +6,9 @@ import SwiftUI
 struct ContentView: View {
     @State private var appState = AppState()
     @State private var voice = VoiceService()
+    /// This window, for the link router.
+    @State private var windowID = UUID()
+    @Environment(AppLinkRouter.self) private var router
 
     var body: some View {
         Group {
@@ -16,5 +19,13 @@ struct ContentView: View {
             }
         }
         .environment(\.voiceService, voice)
+        // Tells the router which conversation this window shows, so that no banner announces it.
+        .onAppear(perform: registerWindow)
+        .onDisappear { router.unregisterWindow(windowID) }
+    }
+
+    private func registerWindow() {
+        let appState = appState
+        router.registerWindow(windowID) { appState.browser?.isOpen($0) == true }
     }
 }

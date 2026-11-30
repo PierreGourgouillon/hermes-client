@@ -8,6 +8,7 @@ struct SettingsView: View {
     let canCancel: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.voiceService) private var voice
+    @Environment(\.pushRegistration) private var push
 
     @State private var baseURL: String
     @State private var sidecarURL: String
@@ -89,6 +90,11 @@ struct SettingsView: View {
                     Text("Checks Hermes with the URL and key typed above, and the sidecar when one is filled in. Nothing is saved.")
                 }
 
+                // Only in a build that can receive pushes, and once a sidecar is saved: it sends them.
+                if let push, appState.settings?.sidecarURL != nil {
+                    NotificationsSection(push: push)
+                }
+
                 if let errorMessage {
                     Section {
                         Text(errorMessage).foregroundStyle(.red)
@@ -147,10 +153,38 @@ struct SettingsView: View {
                 settings: settings,
                 apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             )
+            // A new sidecar or key: the device moves to it, or leaves the old one.
+            if let push {
+                Task { await push.refresh() }
+            }
             dismiss()
         } catch {
             errorMessage = "The API key could not be saved on this device."
         }
+    }
+}
+
+/// Settings > Notifications: a notification when the agent replies, sent by the sidecar through APNs. Applies
+/// at once, unlike the connection settings, which wait for Save.
+private struct NotificationsSection: View {
+    let push: PushRegistration
+
+    var body: some View {
+        Section {
+            Toggle("Notify me of replies", isOn: Binding(get: { push.isEnabled }, set: setEnabled))
+            if let problem = push.problem {
+                Text(problem)
+                    .foregroundStyle(.red)
+            }
+        } header: {
+            Text("Notifications")
+        } footer: {
+            Text("A notification when the agent replies to a message sent from this app, or when a scheduled task ends with a message. Sent by the sidecar; the text of the reply is not in it.")
+        }
+    }
+
+    private func setEnabled(_ enabled: Bool) {
+        Task { await push.setEnabled(enabled) }
     }
 }
 
