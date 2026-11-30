@@ -32,6 +32,8 @@ struct ConversationAppLinkTests {
             ["session_id": "  "],
             ["session_id": 42],
             ["session_id": "a/b"],
+            ["session_id": ".."],
+            ["session_id": "."],
             ["thread-id": "s1"],
         ]
         for userInfo in payloads {
@@ -51,6 +53,11 @@ struct ConversationAppLinkTests {
         "hermes://conversation",
         "hermes://conversation/",
         "hermes://conversation/a/b",
+        "hermes://conversation/a%2Fb",
+        "hermes://conversation/..",
+        "hermes://conversation/.",
+        "hermes://conversation/%2E%2E",
+        "hermes://conversation/%20",
     ])
     func badConversationURL(_ string: String) throws {
         #expect(AppLink(url: try #require(URL(string: string))) == nil)

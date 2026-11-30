@@ -30,7 +30,7 @@ public enum AppLink: Equatable, Sendable {
             self = .newConversation
         case "conversation":
             let components = url.pathComponents.filter { $0 != "/" }
-            guard components.count == 1, let sessionID = components.first, !sessionID.isEmpty else { return nil }
+            guard components.count == 1, let sessionID = Self.sessionID(components[0]) else { return nil }
             self = .conversation(sessionID)
         default:
             return nil
@@ -40,10 +40,17 @@ public enum AppLink: Equatable, Sendable {
     /// The conversation a push notification of the sidecar names, from its `userInfo`:
     /// `{"aps": {…}, "session_id": "<id>"}`. `nil` when it has no usable `session_id`.
     public init?(notificationUserInfo userInfo: [AnyHashable: Any]) {
-        guard let sessionID = userInfo[Self.notificationSessionIDKey] as? String else { return nil }
-        let trimmed = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        // The id goes into a request path: one non-empty segment.
-        guard !trimmed.isEmpty, !trimmed.contains("/") else { return nil }
-        self = .conversation(trimmed)
+        guard let text = userInfo[Self.notificationSessionIDKey] as? String, let sessionID = Self.sessionID(text)
+        else { return nil }
+        self = .conversation(sessionID)
+    }
+
+    /// A session id received from outside the app (a URL any app can open, a notification), trimmed. It goes
+    /// into a request path, so it must be one non-empty segment that cannot leave it: `nil` with a slash, or
+    /// for `.` and `..`.
+    private static func sessionID(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("/"), trimmed != ".", trimmed != ".." else { return nil }
+        return trimmed
     }
 }
