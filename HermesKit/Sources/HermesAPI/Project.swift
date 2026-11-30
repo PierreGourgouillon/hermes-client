@@ -82,7 +82,7 @@ public enum ProjectError: Error, Sendable, Equatable {
 
     /// Maps an error response of the sidecar: its code when the app knows it, else its status.
     static func from(status: Int, body: Data) -> ProjectError {
-        let code = (try? JSONDecoder().decode(ErrorBody.self, from: body))?.error
+        let code = SidecarErrorBody.detail(in: body)
         switch (status, code?.code) {
         case (409, "project_name_taken"):
             return .nameTaken
@@ -109,15 +109,6 @@ public enum ProjectError: Error, Sendable, Equatable {
             return error
         }
         return .api(HermesAPIError.from(error))
-    }
-
-    private struct ErrorBody: Decodable {
-        struct Detail: Decodable {
-            let code: String
-            let message: String?
-        }
-
-        let error: Detail
     }
 }
 

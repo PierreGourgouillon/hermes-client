@@ -242,6 +242,61 @@ public struct SidecarClient: Sendable {
         _ = try await projectRequest(method: "DELETE", path: SidecarPaths.projectRepository(projectID: projectID, repositoryID: repositoryID))
     }
 
+    // MARK: Devices
+
+    /// Registers this device for push notifications, or updates its platform and environment, from
+    /// `PUT {sidecar}/devices/{token}` with `{"platform", "environment"}`. `token` is the APNs device token in
+    /// hex. Throws `DeviceError` (`pushNotConfigured` when the sidecar has no APNs configuration); cancellation
+    /// throws `CancellationError`.
+    public func registerDevice(token: String, platform: DevicePlatform, environment: PushEnvironment) async throws {
+        try Self.checkDeviceToken(token)
+        let body = try JSONEncoder().encode(DeviceRegistrationBody(platform: platform, environment: environment))
+        try await deviceRequest(method: "PUT", path: SidecarPaths.device(token: token), body: body)
+    }
+
+    /// Unregisters this device, from `DELETE {sidecar}/devices/{token}`. Succeeds also for a token the sidecar
+    /// does not know. Throws `DeviceError`; cancellation throws `CancellationError`.
+    public func unregisterDevice(token: String) async throws {
+        try Self.checkDeviceToken(token)
+        try await deviceRequest(method: "DELETE", path: SidecarPaths.device(token: token))
+    }
+
+    /// Sends a device request; any 2xx that was not redirected succeeds. Error bodies map to `DeviceError`.
+    private func deviceRequest(method: String, path: String, body: Data? = nil) async throws {
+        do {
+            var request = client.makeRequest(method: method, path: path, accept: "application/json")
+            if let body {
+                request.httpBody = body
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            let (data, response) = try await client.sessionForSidecar.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.url == request.url else {
+                throw DeviceError.api(.invalidResponse)
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw DeviceError.from(status: http.statusCode, body: data)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            throw DeviceError.from(error)
+        }
+    }
+
+    /// A device token goes into the path: only hex digits can name one.
+    private static func checkDeviceToken(_ token: String) throws {
+        guard !token.isEmpty, token.allSatisfy(\.isHexDigit) else {
+            throw DeviceError.invalidDeviceToken
+        }
+    }
+
+    private struct DeviceRegistrationBody: Encodable {
+        let platform: DevicePlatform
+        let environment: PushEnvironment
+    }
+
     // MARK: - Sessions
 
     /// Fetches one page of sessions through the sidecar, `GET {sidecar}/sessions?limit&offset`.
@@ -469,6 +524,14 @@ public enum SidecarPaths {
     /// `{"is_active": bool, "message_id": string | null, "started_at": string | null}`.
     public static func sessionStreamStatus(_ sessionID: String) -> String {
         "\(sessionStream(sessionID))/status"
+    }
+
+    /// One device registered for push notifications, by its APNs token in hex: `PUT`
+    /// `{"platform": "ios" | "macos", "environment": "sandbox" | "production"}` registers or updates it, `DELETE`
+    /// unregisters it (also for an unknown token). Both answer `204`, `503 push_not_configured` when the sidecar
+    /// has no APNs configuration, or `422 invalid_device_token`; `PUT` also `422 invalid_body`.
+    public static func device(token: String) -> String {
+        "/devices/\(token)"
     }
 
     /// Every project, `GET` (sorted by name ignoring case) or `POST` `{"name"}` (`201` with the new project).
