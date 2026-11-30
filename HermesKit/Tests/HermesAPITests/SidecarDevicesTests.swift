@@ -183,6 +183,10 @@ struct SidecarDevicesTests {
         await #expect(throws: DeviceError.invalidDeviceToken) {
             try await makeSidecar().unregisterDevice(token: "")
         }
+        // Fullwidth digits are hex digits for `Character`, not for the sidecar.
+        await #expect(throws: DeviceError.invalidDeviceToken) {
+            try await makeSidecar().unregisterDevice(token: "\u{FF10}\u{FF11}ab")
+        }
         #expect(DevicesURLProtocol.requests.isEmpty)
     }
 

@@ -285,9 +285,10 @@ public struct SidecarClient: Sendable {
         }
     }
 
-    /// A device token goes into the path: only hex digits can name one.
+    /// A device token goes into the path: only ASCII hex digits can name one (`isHexDigit` alone also takes
+    /// the fullwidth forms).
     private static func checkDeviceToken(_ token: String) throws {
-        guard !token.isEmpty, token.allSatisfy(\.isHexDigit) else {
+        guard !token.isEmpty, token.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
             throw DeviceError.invalidDeviceToken
         }
     }
