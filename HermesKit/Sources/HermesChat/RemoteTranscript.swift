@@ -117,6 +117,8 @@ public final class RemoteTranscript: Identifiable {
     private let sidecar: (any TurnStreaming)?
     /// Messages received so far, displayed or not: the offset of the next page.
     private var received = 0
+    /// Leaves out the instance's cron prompt (see `Reminder`): set for a reminder's run and its forks.
+    private let hidesCronPrompt: Bool
     private var activeStreamCount = 0
     private var activeTasks: [UUID: Task<Void, Never>] = [:]
     /// The page request in flight, shared by every caller of `load()` and `loadMore()`.
@@ -153,6 +155,7 @@ public final class RemoteTranscript: Identifiable {
         title: String?,
         source: any SessionListing,
         acceptsMessages: Bool = true,
+        hidesCronPrompt: Bool = false,
         storedImages: StoredImageLoader? = nil,
         sidecar: (any TurnStreaming)? = nil,
         statusRetryDelays: [Duration] = [.seconds(1), .seconds(3)]
@@ -160,11 +163,12 @@ public final class RemoteTranscript: Identifiable {
         self.storedImages = storedImages
         self.statusRetryDelays = statusRetryDelays
         self.sessionID = sessionID
-        self.title = title
+        self.title = hidesCronPrompt ? title?.withoutForkNumber : title
         self.source = source
         self.sidecar = sidecar
         self.activeSessionID = sessionID
         self.acceptsMessages = acceptsMessages
+        self.hidesCronPrompt = hidesCronPrompt
     }
 
     public nonisolated var id: String { sessionID }
@@ -172,7 +176,7 @@ public final class RemoteTranscript: Identifiable {
     /// Takes the title of `session` when it is the active session and has one.
     public func update(from session: RemoteSession) {
         guard session.id == activeSessionID, let newTitle = session.title, !newTitle.isEmpty else { return }
-        title = newTitle
+        title = hidesCronPrompt ? newTitle.withoutForkNumber : newTitle
     }
 
     /// Marks a session just created in the app: there is nothing to load.
@@ -182,7 +186,10 @@ public final class RemoteTranscript: Identifiable {
 
     /// Keeps the lines a reader should see, in the order the instance returned them. The image markers the
     /// instance writes into a message are taken out of its text and become `.stored` images. Rows the instance wrote itself in the user's place become notices, see `notice(for:)`.
-    public static func lines(from messages: [SessionMessage]) -> [TranscriptLine] {
+    ///
+    /// With `hidingCronPrompt`, a user row holding the instance's cron prompt is left out: a reminder starts
+    /// with its text.
+    public static func lines(from messages: [SessionMessage], hidingCronPrompt: Bool = false) -> [TranscriptLine] {
         var lines: [TranscriptLine] = []
         /// Index in `lines` of the activity line still taking steps, if any.
         var openActivity: Int?
@@ -222,6 +229,9 @@ public final class RemoteTranscript: Identifiable {
                 }
             case "user":
                 openActivity = nil
+                if hidingCronPrompt, Reminder.isCronPrompt(message.content) {
+                    continue
+                }
                 if let notice = notice(for: message) {
                     lines.append(
                         TranscriptLine(
@@ -354,7 +364,7 @@ public final class RemoteTranscript: Identifiable {
             let live = transcript.isSending
                 ? transcript.lines.filter { $0.id.hasPrefix("local-") && !dropping.contains($0.id) }
                 : []
-            transcript.lines = Self.lines(from: page.messages) + live
+            transcript.lines = Self.lines(from: page.messages, hidingCronPrompt: transcript.hidesCronPrompt) + live
             transcript.received = page.messages.count
             transcript.hasMore = page.hasMore
             // The page shows at once, without waiting for the status check.
@@ -436,7 +446,8 @@ public final class RemoteTranscript: Identifiable {
             let page = try await transcript.source.listSessionMessages(
                 sessionID: transcript.activeSessionID, limit: Self.pageSize, offset: transcript.received
             )
-            transcript.lines = Self.lines(from: page.messages) + transcript.lines
+            transcript.lines = Self.lines(from: page.messages, hidingCronPrompt: transcript.hidesCronPrompt)
+                + transcript.lines
             transcript.received += page.messages.count
             transcript.hasMore = page.hasMore
         }

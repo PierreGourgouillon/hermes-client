@@ -216,7 +216,15 @@ public final class ConversationBrowser {
     /// is in one. After a cold start the loaded pages may not hold it yet: it is then fetched first. Returns
     /// `false`, and changes nothing, when the instance does not have it or cannot be reached.
     @discardableResult
+    ///
+    /// A notification names a reminder's cron run: once the run was answered, its most recent fork, which holds
+    /// the answer, opens instead (when the loaded pages hold it; after a cold start the first page is loaded
+    /// first).
     public func openLinkedSession(_ sessionID: String) async -> Bool {
+        if remoteSessions.state == .idle {
+            await remoteSessions.reload()
+        }
+        let sessionID = remoteSessions.latestSessionID(ofReminder: sessionID)
         if !isOpen(sessionID), remoteSessions.sessions(withIDs: [sessionID]).isEmpty {
             await remoteSessions.fetchMissing([sessionID])
         }
