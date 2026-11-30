@@ -262,6 +262,7 @@ struct DeliveredReminderTests {
         ])
         #expect(lines.map(\.notice) == [nil, nil, "Reminder · Rappel ORL", nil])
         #expect(lines[2].text == "Pierre, c'est l'heure d'appeler l'ORL.")
+        #expect(lines.map(\.isReminder) == [false, false, true, false])
     }
 
     @Test("a message without the marker, or a bare marker, is handled", arguments: [

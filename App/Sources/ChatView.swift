@@ -59,7 +59,12 @@ struct ChatView: View {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     ForEach(transcript.lines) { line in
                         if let notice = line.notice {
-                            NoticeRow(label: notice, details: line.text)
+                            if line.isReminder {
+                                // The agent's reply right below says the reminder: nothing to unfold.
+                                NoticeRow(label: notice, details: "", systemImage: "bell")
+                            } else {
+                                NoticeRow(label: notice, details: line.text)
+                            }
                         } else {
                             MessageRow(line: line, storedImages: transcript.storedImages)
                         }
@@ -534,16 +539,30 @@ struct MessageRow: View {
 struct NoticeRow: View {
     let label: String
     let details: String
+    var systemImage = "arrow.triangle.branch"
 
     @State private var isExpanded = false
 
     var body: some View {
+        if details.isEmpty {
+            Label(label, systemImage: systemImage)
+                .lineLimit(1)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .labelStyle(NoticeLabelStyle())
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            expandable
+        }
+    }
+
+    private var expandable: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 withAnimation(.snappy) { isExpanded.toggle() }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.branch")
+                    Image(systemName: systemImage)
                     Text(label)
                         .lineLimit(1)
                     Image(systemName: "chevron.right")
@@ -576,5 +595,15 @@ struct NoticeRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Icon and title six points apart, as in the expandable notice.
+private struct NoticeLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon
+            configuration.title
+        }
     }
 }

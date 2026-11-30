@@ -22,6 +22,9 @@ public struct TranscriptLine: Identifiable, Equatable, Sendable {
     public var steps: [ActivityStep]
     /// `true` while the message is waiting in queue for earlier turns to finish.
     public var isQueued: Bool
+    /// `true` for the notice of a reminder delivered into the conversation (see `Reminder.deliveredReminder`):
+    /// the agent's reply right below says the reminder, so the notice has no details to show.
+    public let isReminder: Bool
 
     public init(
         id: String,
@@ -31,7 +34,8 @@ public struct TranscriptLine: Identifiable, Equatable, Sendable {
         images: [MessageImage] = [],
         notice: String? = nil,
         steps: [ActivityStep] = [],
-        isQueued: Bool = false
+        isQueued: Bool = false,
+        isReminder: Bool = false
     ) {
         self.id = id
         self.role = role
@@ -41,6 +45,7 @@ public struct TranscriptLine: Identifiable, Equatable, Sendable {
         self.notice = notice
         self.steps = steps
         self.isQueued = isQueued
+        self.isReminder = isReminder
     }
 
     /// `true` for a line that only shows what the agent did, with no message text.
@@ -236,7 +241,7 @@ public final class RemoteTranscript: Identifiable {
                     lines.append(
                         TranscriptLine(
                             id: message.id, role: message.role, text: reminder.text, date: message.timestamp,
-                            notice: reminder.label
+                            notice: reminder.label, isReminder: true
                         )
                     )
                 } else if let notice = notice(for: message) {
