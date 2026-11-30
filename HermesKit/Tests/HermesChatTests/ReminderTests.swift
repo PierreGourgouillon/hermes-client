@@ -237,3 +237,39 @@ struct ReminderLinkTests {
         #expect(rows.first?.kind == .scheduled)
     }
 }
+
+@Suite("Reminders delivered into a conversation")
+@MainActor
+struct DeliveredReminderTests {
+    private let delivered = "[SCHEDULED REMINDER: Rappel ORL]\nThis note was added automatically when a reminder "
+        + "you scheduled in this conversation fired; the user did not write it. Give the user the reminder below "
+        + "now.\n\nPierre, c'est l'heure d'appeler l'ORL."
+
+    @Test("the sidecar's message becomes a reminder banner holding the reminder text")
+    func banner() throws {
+        let reminder = try #require(Reminder.deliveredReminder(in: delivered))
+        #expect(reminder.label == "Reminder · Rappel ORL")
+        #expect(reminder.text == "Pierre, c'est l'heure d'appeler l'ORL.")
+    }
+
+    @Test("in a transcript it shows as a notice, followed by the agent's reply")
+    func inTranscript() {
+        let lines = RemoteTranscript.lines(from: [
+            SessionMessage(id: "1", role: "user", content: "Rappelle-moi d'appeler l'ORL à 14h"),
+            SessionMessage(id: "2", role: "assistant", content: "C'est noté."),
+            SessionMessage(id: "3", role: "user", content: delivered),
+            SessionMessage(id: "4", role: "assistant", content: "Pierre, c'est l'heure d'appeler l'ORL !"),
+        ])
+        #expect(lines.map(\.notice) == [nil, nil, "Reminder · Rappel ORL", nil])
+        #expect(lines[2].text == "Pierre, c'est l'heure d'appeler l'ORL.")
+    }
+
+    @Test("a message without the marker, or a bare marker, is handled", arguments: [
+        ("Hello", nil),
+        ("[SCHEDULED REMINDER]\n\nCall the doctor.", "Reminder"),
+        ("Note: [SCHEDULED REMINDER: x]", nil),
+    ] as [(String, String?)])
+    func variants(content: String, label: String?) {
+        #expect(Reminder.deliveredReminder(in: content)?.label == label)
+    }
+}

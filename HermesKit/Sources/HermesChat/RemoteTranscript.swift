@@ -232,7 +232,14 @@ public final class RemoteTranscript: Identifiable {
                 if hidingCronPrompt, Reminder.isCronPrompt(message.content) {
                     continue
                 }
-                if let notice = notice(for: message) {
+                if let reminder = Reminder.deliveredReminder(in: message.content) {
+                    lines.append(
+                        TranscriptLine(
+                            id: message.id, role: message.role, text: reminder.text, date: message.timestamp,
+                            notice: reminder.label
+                        )
+                    )
+                } else if let notice = notice(for: message) {
                     lines.append(
                         TranscriptLine(
                             id: message.id, role: message.role, text: message.content ?? "", date: message.timestamp,

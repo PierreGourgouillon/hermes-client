@@ -11,6 +11,25 @@ public enum Reminder {
     /// versions of the instance.
     public static let cronPromptPrefix = "[IMPORTANT: You are running as a scheduled cron job"
 
+    /// How the message starts that the sidecar sends in a conversation when a reminder asked for there fires
+    /// (`hermes-sidecar`, `reminders::DELIVERY_PREFIX`): `[SCHEDULED REMINDER: <name>]`, a note for the agent,
+    /// a blank line, then the reminder. Stored as a user message, but the user did not write it.
+    public static let deliveryPrefix = "[SCHEDULED REMINDER"
+
+    /// The banner for a reminder delivered into a conversation: its label (`Reminder · <name>`) and the reminder
+    /// text, or `nil` when `content` is not such a message.
+    public static func deliveredReminder(in content: String?) -> (label: String, text: String)? {
+        guard let content, content.hasPrefix(deliveryPrefix) else { return nil }
+        let firstLine = content.prefix { $0 != "\n" }
+        var name = firstLine.dropFirst(deliveryPrefix.count)
+        if name.hasPrefix(":") { name = name.dropFirst() }
+        if name.hasSuffix("]") { name = name.dropLast() }
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        let label = trimmed.isEmpty ? "Reminder" : "Reminder · \(trimmed)"
+        let text = content.range(of: "\n\n").map { String(content[$0.upperBound...]) } ?? ""
+        return (label, text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     /// What a reminder row says before its text is loaded.
     public static let placeholderPreview = "Reminder"
 
