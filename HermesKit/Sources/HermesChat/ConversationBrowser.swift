@@ -212,6 +212,17 @@ public final class ConversationBrowser {
         return true
     }
 
+    /// Opens the session with this id for a link into the app (a tapped notification), over its project if it
+    /// is in one. After a cold start the loaded pages may not hold it yet: it is then fetched first. Returns
+    /// `false`, and changes nothing, when the instance does not have it or cannot be reached.
+    @discardableResult
+    public func openLinkedSession(_ sessionID: String) async -> Bool {
+        if !isOpen(sessionID), remoteSessions.sessions(withIDs: [sessionID]).isEmpty {
+            await remoteSessions.fetchMissing([sessionID])
+        }
+        return openSession(sessionID, inProject: projects?.project(containing: sessionID)?.id)
+    }
+
     /// Clears `projectNotice` once the alert is dismissed.
     public func dismissProjectNotice() {
         projectNotice = nil
