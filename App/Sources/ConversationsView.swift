@@ -107,6 +107,18 @@ struct ConversationsView: View {
             Text(message)
         }
         .alert(
+            "Some Runs were not deleted",
+            isPresented: Binding(
+                get: { browser.taskNotice != nil },
+                set: { if !$0 { browser.dismissTaskNotice() } }
+            ),
+            presenting: browser.taskNotice
+        ) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { notice in
+            Text(notice)
+        }
+        .alert(
             "Not added to the project",
             isPresented: Binding(
                 get: { browser.projectNotice != nil },

@@ -92,6 +92,18 @@ public enum ScheduledTask {
         Chains(sessions).runKey(of: session)
     }
 
+    /// The ids of the sessions, among `sessions`, that belong to one of these Runs: the Runs themselves and
+    /// their forks. The fork chains are walked once for the whole list.
+    public static func sessionIDs(ofRuns runIDs: Set<String>, in sessions: [RemoteSession]) -> Set<String> {
+        guard !runIDs.isEmpty else { return [] }
+        let chains = Chains(sessions)
+        return Set(
+            sessions.lazy
+                .filter { runIDs.contains($0.id) || chains.runKey(of: $0).map(runIDs.contains) == true }
+                .map(\.id)
+        )
+    }
+
     /// `true` when `lhs` was active after `rhs`. Sessions without a date count as the oldest; ties go to the
     /// greater id, so the choice is stable.
     static func isMoreRecent(_ lhs: RemoteSession, than rhs: RemoteSession) -> Bool {

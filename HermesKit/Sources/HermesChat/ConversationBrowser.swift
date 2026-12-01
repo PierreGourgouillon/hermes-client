@@ -65,6 +65,9 @@ public final class ConversationBrowser {
     /// Why the last change of project membership failed, for an alert that does not block the chat. `nil` once
     /// dismissed (`dismissProjectNotice()`).
     public private(set) var projectNotice: String?
+    /// What deleting a Scheduled Task left behind (Runs that could not be deleted), for an alert shown once the
+    /// task's screen has closed. `nil` once dismissed (`dismissTaskNotice()`).
+    public private(set) var taskNotice: String?
 
     private let sidecar: (any TurnStreaming)?
     /// Sessions created here in which no message was sent yet.
@@ -96,18 +99,16 @@ public final class ConversationBrowser {
         let runs = scheduledTasks?.runConversationIDs ?? []
         let sessions = remoteSessions.recentFirst
         guard !inProjects.isEmpty || !runs.isEmpty else { return sessions }
-        let all = remoteSessions.sessions
-        return sessions.filter { session in
-            !inProjects.contains(session.id) && !Self.isGrouped(session, runs: runs, among: all)
-        }
+        let grouped = ScheduledTask.sessionIDs(ofRuns: runs, in: remoteSessions.sessions)
+        return sessions.filter { !inProjects.contains($0.id) && !grouped.contains($0.id) }
     }
 
     /// The Runs grouped under a recurring Scheduled Task, most recent activity first, each as its most recent
     /// session (the fork that holds the reply, once replied to). Left out of Recents, still found by search.
     public var groupedRunSessions: [RemoteSession] {
         guard let runs = scheduledTasks?.runConversationIDs, !runs.isEmpty else { return [] }
-        let all = remoteSessions.sessions
-        return remoteSessions.recentFirst.filter { Self.isGrouped($0, runs: runs, among: all) }
+        let grouped = ScheduledTask.sessionIDs(ofRuns: runs, in: remoteSessions.sessions)
+        return remoteSessions.recentFirst.filter { grouped.contains($0.id) }
     }
 
     /// Whether this conversation is a Run grouped under a recurring Scheduled Task, or a reply to one. Such a
@@ -115,16 +116,6 @@ public final class ConversationBrowser {
     public func isGroupedRun(_ session: RemoteSession) -> Bool {
         guard let runs = scheduledTasks?.runConversationIDs, !runs.isEmpty else { return false }
         return Self.isGrouped(session, runs: runs, among: remoteSessions.sessions)
-    }
-
-    /// The sessions to show for the Runs of a task, in the task's order (most recent Run first): each Run as
-    /// its most recent session. A Run the loaded pages do not hold is missing until `loadRuns(of:)` ends.
-    public func runSessions(of task: RecurringTask) -> [RemoteSession] {
-        let all = remoteSessions.sessions
-        return task.runs.compactMap { run in
-            ScheduledTask.latestSession(of: run.conversationID, in: all)
-                ?? all.first { $0.id == run.conversationID }
-        }
     }
 
     /// Fetches by id the Runs of a task the loaded pages do not hold.
@@ -248,8 +239,17 @@ public final class ConversationBrowser {
             self.openedRemote = nil
         }
         let deletion = try await scheduledTasks.delete(taskID)
+        if deletion.runsNotDeleted > 0 {
+            let runs = deletion.runsNotDeleted == 1 ? "1 Run" : "\(deletion.runsNotDeleted) Runs"
+            taskNotice = "The task is deleted, but \(runs) could not be: they are back in Recents."
+        }
         await remoteSessions.reload()
         return deletion
+    }
+
+    /// Clears `taskNotice` once the alert is dismissed.
+    public func dismissTaskNotice() {
+        taskNotice = nil
     }
 
     /// Deletes one Run of a recurring Scheduled Task: its session and the conversations made by replying to it

@@ -296,11 +296,8 @@ struct ScheduledTaskView: View {
     private func delete(_ task: RecurringTask) {
         Task {
             do {
-                let deletion = try await browser.deleteTask(task.id)
-                if deletion.runsNotDeleted > 0 {
-                    let runs = deletion.runsNotDeleted == 1 ? "1 Run" : "\(deletion.runsNotDeleted) Runs"
-                    notice = "The task is deleted, but \(runs) could not be: they are back in Recents."
-                }
+                // What it could not delete is said by the browser: this screen closes with the task.
+                try await browser.deleteTask(task.id)
             } catch ScheduledTaskError.taskNotFound {
                 isGone = true
             } catch {

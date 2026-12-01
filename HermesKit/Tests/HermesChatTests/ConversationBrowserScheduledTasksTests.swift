@@ -56,13 +56,13 @@ struct ConversationBrowserScheduledTasksTests {
         #expect(browser.groupedRunSessions.map(\.id) == ["run2", "fork1"])
     }
 
-    @Test("the sessions of a task's Runs follow the task's order, each as its most recent session")
+    @Test("each Run shows as its most recent session: the fork that holds the reply, once replied to")
     func runSessions() async throws {
         let browser = makeBrowser()
         await browser.reloadSessions()
         let task = try #require(browser.scheduledTasks?.task(id: "mail"))
 
-        #expect(browser.runSessions(of: task).map(\.id) == ["run2", "fork1"])
+        #expect(task.runs.map { browser.session(for: $0)?.id } == ["run2", "fork1"])
     }
 
     @Test("a grouped Run and the reply to it cannot go in a project; other conversations can")
@@ -340,6 +340,7 @@ struct ConversationBrowserTaskManagingTests {
         let deletion = try await browser.deleteTask("mail")
 
         #expect(deletion.runsDeleted == 2)
+        #expect(browser.taskNotice == nil)
         #expect(await store.calls.last == .delete("mail"))
         #expect(browser.openedTaskID == nil)
         #expect(browser.openedRemote == nil)
