@@ -13,7 +13,8 @@ final class AppState {
 
     private let settingsStorage: any SettingsStorage
     private let secrets: any SecretStore
-    private static let apiKeyAccount = "api-key"
+    /// The Keychain account of the API key.
+    static let apiKeyAccount = "api-key"
 
     init(
         settingsStorage: any SettingsStorage = UserDefaultsSettingsStorage(),

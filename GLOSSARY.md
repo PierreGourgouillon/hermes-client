@@ -30,3 +30,14 @@ The one language setting of the voice features: either **Automatic** (the first 
 
 ### Speech Model
 The on-device model a language needs for dictation. It is downloaded the first time the user dictates in that language, not when the language is picked.
+
+## Scheduling Concepts
+
+### Scheduled Task
+Work the agent does on a schedule, owned by the Hermes instance, such as a reminder or a daily report. It is either one-off (it runs once) or recurring. A one-off Scheduled Task created in a conversation belongs to that conversation; a recurring one belongs to none. Avoid: cron, job, and reminder for any Scheduled Task (a reminder is one kind).
+
+### Run
+One execution of a **Scheduled Task**, which may end with a message. The Run of a Scheduled Task that belongs to a conversation shows in that conversation; any other Run shows as a conversation of its own. Avoid: execution, cron session.
+
+### Device
+An iPhone, iPad or Mac on which notifications are turned on in the app. It is told when a reply ends or a **Run** ends with a message.

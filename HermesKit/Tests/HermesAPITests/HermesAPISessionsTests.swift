@@ -196,8 +196,23 @@ struct HermesAPISessionsTests {
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-key-123")
         #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
         #expect(SessionsURLProtocol.bodies.first == Data("{}".utf8))
-        #expect(fork == RemoteSession(id: "api_1795187600_ab12cd34", title: "Dashboard chat #2", source: "api_server"))
+        #expect(fork == RemoteSession(
+            id: "api_1795187600_ab12cd34", title: "Dashboard chat #2", source: "api_server", parentSessionID: "local-1"
+        ))
         #expect(fork.acceptsAPIMessages)
+    }
+
+    @Test("a listed session carries its parent and its preview")
+    func parentAndPreview() throws {
+        let json = #"""
+        {"id":"api_2_beef","source":"api_server","parent_session_id":"local-c0ffee",
+         "preview":"[IMPORTANT: You are running as a scheduled cron job. DELIVER...","end_reason":null}
+        """#
+        let session = try JSONDecoder().decode(RemoteSession.self, from: Data(json.utf8))
+        #expect(session.parentSessionID == "local-c0ffee")
+        #expect(session.preview == "[IMPORTANT: You are running as a scheduled cron job. DELIVER...")
+        let bare = try JSONDecoder().decode(RemoteSession.self, from: Data(#"{"id":"a"}"#.utf8))
+        #expect(bare.parentSessionID == nil && bare.preview == nil)
     }
 
     @Test("a rejected fork maps to its status error")

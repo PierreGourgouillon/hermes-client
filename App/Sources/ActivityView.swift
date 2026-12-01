@@ -24,7 +24,9 @@ struct ActivityView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(.snappy) { isExpanded.toggle() }
+                // Not animated: in the transcript's lazy stack, the rows below would slide while the
+                // details already show at full size, over them. Only the chevron turns.
+                isExpanded.toggle()
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: toolCount == 0 ? "brain" : "wrench.and.screwdriver")
@@ -36,6 +38,7 @@ struct ActivityView: View {
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold))
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .animation(.snappy, value: isExpanded)
                 }
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -72,7 +75,8 @@ private struct ActivityStepRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
-                withAnimation(.snappy) { isExpanded.toggle() }
+                // Not animated, for the same reason as the group's header.
+                isExpanded.toggle()
             } label: {
                 HStack(alignment: .center, spacing: 6) {
                     StatusIndicator(step: step)
@@ -123,7 +127,6 @@ private struct ActivityStepRow: View {
             if isExpanded {
                 ActivityStepDetails(step: step)
                     .padding(.leading, 18)
-                    .transition(.opacity)
             }
         }
     }

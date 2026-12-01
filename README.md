@@ -35,15 +35,18 @@ HermesKit/          Local SPM package: business logic, testable without UI
 
 ```sh
 mise install          # installs Tuist
-mise run generate     # generates Hermes.xcworkspace
+cp .env.example .env  # the settings of your installation: bundle id, team, push notifications
+mise run generate     # generates Hermes.xcworkspace with those settings
 open Hermes.xcworkspace
 ```
+
+Nothing specific to an installation is in the code: the bundle id, the Apple team and the push notifications switch come from `.env` (see [`.env.example`](.env.example)), which mise loads and Tuist reads when it generates the project. The Hermes URL, the sidecar URL and the API key are typed in the app.
 
 `mise run build` and `mise run build-mac` build the iOS and macOS apps from the command line, `mise run test-app` runs its tests on a simulator.
 
 The GitHub Actions CI (`.github/workflows/ci.yml`) runs the HermesKit tests and builds the app on every PR. App tests do not run in CI: the business logic is tested in HermesKit.
 
-Xcode Cloud runs `ci_scripts/ci_post_clone.sh` after cloning: it installs mise and Tuist, then generates the Xcode project.
+Xcode Cloud runs `ci_scripts/ci_post_clone.sh` after cloning: it installs mise and Tuist, then generates the Xcode project. Both read the settings of `.env.example` from their own variables: repository variables in GitHub, workflow environment variables in Xcode Cloud.
 
 ## Tests
 

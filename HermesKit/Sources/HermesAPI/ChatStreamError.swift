@@ -25,6 +25,11 @@ struct SidecarErrorBody: Decodable {
 
     /// The code of an error body, or `nil` when `data` is not one.
     static func code(in data: Data) -> String? {
-        (try? JSONDecoder().decode(SidecarErrorBody.self, from: data))?.error.code
+        detail(in: data)?.code
+    }
+
+    /// The code and message of an error body, or `nil` when `data` is not one.
+    static func detail(in data: Data) -> Detail? {
+        (try? JSONDecoder().decode(SidecarErrorBody.self, from: data))?.error
     }
 }

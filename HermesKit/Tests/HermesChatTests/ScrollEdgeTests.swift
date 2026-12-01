@@ -147,6 +147,16 @@ struct ScrollMetricsTests {
         #expect(ScrollEdge.follow(from: metrics(content: 600), to: metrics(content: 900)) == .end)
     }
 
+    @Test("a short conversation that grows past the screen while nothing arrives stays where it is")
+    func unfoldedBlockStaysPut() {
+        #expect(ScrollEdge.follow(from: metrics(content: 600), to: metrics(content: 900), followsGrowth: false) == .none)
+        // The keyboard still pulls the end up.
+        #expect(
+            ScrollEdge.follow(from: metrics(content: 500), to: metrics(content: 500, keyboard: true), followsGrowth: false)
+                == .end
+        )
+    }
+
     @Test("a long conversation growing under the reader is left to the existing scroll logic")
     func longContentGrows() {
         let offset = endOffset(content: 2_000)
