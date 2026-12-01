@@ -60,6 +60,7 @@ final class AppState {
                 source: sessionSource, storedImages: sidecar.map { Self.storedImages($0) }, sidecar: sidecar
             ),
             projects: sidecar.map { ProjectList(store: $0) },
+            scheduledTasks: sidecar.map { ScheduledTaskList(store: $0) },
             sidecar: sidecar
         )
     }

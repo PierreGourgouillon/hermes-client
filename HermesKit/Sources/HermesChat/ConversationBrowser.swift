@@ -27,6 +27,9 @@ public enum SidebarItem: Hashable, Sendable {
 /// With a sidecar, `projects` holds the Projects. A conversation in a project is left out of `recentSessions`
 /// while the projects are loaded; if they cannot be loaded, every conversation shows in it.
 ///
+/// With a sidecar, `scheduledTasks` holds the recurring Scheduled Tasks. The Runs grouped under one are left
+/// out of `recentSessions` too, even once replied to; `groupedRunSessions` holds them.
+///
 /// `@Observable` is applied on Apple platforms, see `RemoteSessionList` for why it is left out on Linux.
 @MainActor
 #if !os(Linux)
@@ -38,6 +41,8 @@ public final class ConversationBrowser {
     public let remoteSessions: RemoteSessionList
     /// The projects of the sidecar, or `nil` without a sidecar: the app then has no projects.
     public let projects: ProjectList?
+    /// The recurring Scheduled Tasks of the sidecar, or `nil` without a sidecar.
+    public let scheduledTasks: ScheduledTaskList?
     /// The open project, or `nil`.
     public private(set) var openedProjectID: String?
     /// `true` while a new session is being created on the instance.
@@ -61,18 +66,61 @@ public final class ConversationBrowser {
     public init(
         remoteSessions: RemoteSessionList,
         projects: ProjectList? = nil,
+        scheduledTasks: ScheduledTaskList? = nil,
         sidecar: (any TurnStreaming)? = nil
     ) {
         self.remoteSessions = remoteSessions
         self.projects = projects
+        self.scheduledTasks = scheduledTasks
         self.sidecar = sidecar
     }
 
     /// The conversations in no project, most recent activity first: the Recents of the sidebar.
     public var recentSessions: [RemoteSession] {
         let inProjects = projects?.conversationIDs ?? []
+        let runs = scheduledTasks?.runConversationIDs ?? []
         let sessions = remoteSessions.recentFirst
-        return inProjects.isEmpty ? sessions : sessions.filter { !inProjects.contains($0.id) }
+        guard !inProjects.isEmpty || !runs.isEmpty else { return sessions }
+        let all = remoteSessions.sessions
+        return sessions.filter { session in
+            !inProjects.contains(session.id) && !Self.isGrouped(session, runs: runs, among: all)
+        }
+    }
+
+    /// The Runs grouped under a recurring Scheduled Task, most recent activity first, each as its most recent
+    /// session (the fork that holds the reply, once replied to). Left out of Recents, still found by search.
+    public var groupedRunSessions: [RemoteSession] {
+        guard let runs = scheduledTasks?.runConversationIDs, !runs.isEmpty else { return [] }
+        let all = remoteSessions.sessions
+        return remoteSessions.recentFirst.filter { Self.isGrouped($0, runs: runs, among: all) }
+    }
+
+    /// Whether this conversation is a Run grouped under a recurring Scheduled Task, or a reply to one. Such a
+    /// conversation has one place, under its task: it cannot be put in a project.
+    public func isGroupedRun(_ session: RemoteSession) -> Bool {
+        guard let runs = scheduledTasks?.runConversationIDs, !runs.isEmpty else { return false }
+        return Self.isGrouped(session, runs: runs, among: remoteSessions.sessions)
+    }
+
+    /// The sessions to show for the Runs of a task, in the task's order (most recent Run first): each Run as
+    /// its most recent session. A Run the loaded pages do not hold is missing until `loadRuns(of:)` ends.
+    public func runSessions(of task: RecurringTask) -> [RemoteSession] {
+        let all = remoteSessions.sessions
+        return task.runs.compactMap { run in
+            ScheduledTask.latestSession(of: run.conversationID, in: all)
+                ?? all.first { $0.id == run.conversationID }
+        }
+    }
+
+    /// Fetches by id the Runs of a task the loaded pages do not hold.
+    public func loadRuns(of task: RecurringTask) async {
+        await remoteSessions.fetchMissing(task.runs.map(\.conversationID))
+    }
+
+    private static func isGrouped(_ session: RemoteSession, runs: Set<String>, among all: [RemoteSession]) -> Bool {
+        if runs.contains(session.id) { return true }
+        guard let runID = ScheduledTask.runID(of: session, in: all) else { return false }
+        return runs.contains(runID)
     }
 
     /// The open project, or `nil`.
@@ -264,8 +312,10 @@ public final class ConversationBrowser {
     /// instance named it. A project that is gone from the sidecar closes. Checks which sessions have active streams.
     public func reloadSessions() async {
         async let projectsReloaded: Void = reloadProjects()
+        async let tasksReloaded: Void = reloadScheduledTasks()
         await remoteSessions.reload()
         await projectsReloaded
+        await tasksReloaded
         syncOpenedTitle()
         syncOpenedProject()
         await checkActiveStreams()
@@ -357,6 +407,7 @@ public final class ConversationBrowser {
         if isOpen {
             openedRemote = nil
         }
+        scheduledTasks?.forgetRun(sessionID)
         await detachFromProject(sessionID)
     }
 
@@ -438,6 +489,10 @@ public final class ConversationBrowser {
 
     private func reloadProjects() async {
         await projects?.reload()
+    }
+
+    private func reloadScheduledTasks() async {
+        await scheduledTasks?.reload()
     }
 
     /// Closes the open project once the sidecar no longer lists it (deleted here or elsewhere). Kept while the

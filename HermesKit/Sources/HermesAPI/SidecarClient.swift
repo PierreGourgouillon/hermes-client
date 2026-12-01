@@ -242,6 +242,101 @@ public struct SidecarClient: Sendable {
         _ = try await projectRequest(method: "DELETE", path: SidecarPaths.projectRepository(projectID: projectID, repositoryID: repositoryID))
     }
 
+    // MARK: Scheduled tasks
+
+    /// The recurring Scheduled Tasks, each with its Runs, from `GET {sidecar}/scheduled-tasks`.
+    ///
+    /// Throws `ScheduledTaskError`: `pushNotConfigured` when the sidecar has no push configuration,
+    /// `sidecarTooOld` when it does not know the route. Cancellation throws `CancellationError`.
+    public func listScheduledTasks() async throws -> [RecurringTask] {
+        let data = try await scheduledTaskRequest(method: "GET", path: SidecarPaths.scheduledTasks)
+        return try decodeTask([RecurringTask].self, from: data)
+    }
+
+    /// Changes the name, the prompt or the schedule of a task (those given), from
+    /// `PATCH {sidecar}/scheduled-tasks/{id}`, and returns it. `schedule` is a string in the instance's
+    /// grammar (`0 9 * * 1-5`, `every 2h`). A value the instance refuses throws `ScheduledTaskError.rejected`
+    /// with its message.
+    public func modifyScheduledTask(
+        taskID: String, name: String? = nil, prompt: String? = nil, schedule: String? = nil
+    ) async throws -> RecurringTask {
+        try Self.checkTaskID(taskID)
+        let body = try JSONEncoder().encode(TaskChangeBody(name: name, prompt: prompt, schedule: schedule))
+        let data = try await scheduledTaskRequest(
+            method: "PATCH", path: SidecarPaths.scheduledTask(taskID), body: body
+        )
+        return try decodeTask(RecurringTask.self, from: data)
+    }
+
+    /// Pauses a task, from `POST {sidecar}/scheduled-tasks/{id}/pause`, and returns it. Never retried.
+    public func pauseScheduledTask(taskID: String) async throws -> RecurringTask {
+        try Self.checkTaskID(taskID)
+        let data = try await scheduledTaskRequest(method: "POST", path: SidecarPaths.scheduledTaskPause(taskID))
+        return try decodeTask(RecurringTask.self, from: data)
+    }
+
+    /// Resumes a paused task, from `POST {sidecar}/scheduled-tasks/{id}/resume`, and returns it. Never retried.
+    public func resumeScheduledTask(taskID: String) async throws -> RecurringTask {
+        try Self.checkTaskID(taskID)
+        let data = try await scheduledTaskRequest(method: "POST", path: SidecarPaths.scheduledTaskResume(taskID))
+        return try decodeTask(RecurringTask.self, from: data)
+    }
+
+    /// Deletes a task and its Runs, from `DELETE {sidecar}/scheduled-tasks/{id}`. This cannot be undone.
+    public func deleteScheduledTask(taskID: String) async throws -> ScheduledTaskDeletion {
+        try Self.checkTaskID(taskID)
+        let data = try await scheduledTaskRequest(method: "DELETE", path: SidecarPaths.scheduledTask(taskID))
+        return try decodeTask(ScheduledTaskDeletion.self, from: data)
+    }
+
+    /// Sends a scheduled task request and returns the body of a 2xx response that was not redirected. Error
+    /// bodies map to `ScheduledTaskError`; cancellation throws `CancellationError`.
+    private func scheduledTaskRequest(method: String, path: String, body: Data? = nil) async throws -> Data {
+        do {
+            var request = client.makeRequest(method: method, path: path, accept: "application/json")
+            if let body {
+                request.httpBody = body
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            let (data, response) = try await client.sessionForSidecar.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.url == request.url else {
+                throw ScheduledTaskError.api(.invalidResponse)
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw ScheduledTaskError.from(status: http.statusCode, body: data)
+            }
+            return data
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            throw ScheduledTaskError.from(error)
+        }
+    }
+
+    private func decodeTask<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            throw ScheduledTaskError.api(.invalidResponse)
+        }
+    }
+
+    /// A task id goes into the path: it must be a single, non-empty segment. Anything else cannot name one.
+    private static func checkTaskID(_ taskID: String) throws {
+        guard !taskID.isEmpty, !taskID.contains("/") else {
+            throw ScheduledTaskError.taskNotFound
+        }
+    }
+
+    /// Only the fields to change are sent.
+    private struct TaskChangeBody: Encodable {
+        let name: String?
+        let prompt: String?
+        let schedule: String?
+    }
+
     // MARK: Devices
 
     /// Registers this device for push notifications, or updates its platform and environment, from
@@ -533,6 +628,27 @@ public enum SidecarPaths {
     /// has no APNs configuration, or `422 invalid_device_token`; `PUT` also `422 invalid_body`.
     public static func device(token: String) -> String {
         "/devices/\(token)"
+    }
+
+    /// The recurring Scheduled Tasks, each with its Runs: `GET`. `503 push_not_configured` when the sidecar has
+    /// no push configuration; a sidecar older than the route answers `404` without an error code.
+    public static let scheduledTasks = "/scheduled-tasks"
+
+    /// One recurring task: `PATCH` `{"name", "prompt", "schedule"}` (any subset; the task as it is now) or
+    /// `DELETE` (`{"runs_deleted", "runs_not_deleted"}`). Errors: `404 scheduled_task_not_found`,
+    /// `422 scheduled_task_rejected` with the instance's message.
+    public static func scheduledTask(_ taskID: String) -> String {
+        "\(scheduledTasks)/\(taskID)"
+    }
+
+    /// `POST` pauses the task and answers with it.
+    public static func scheduledTaskPause(_ taskID: String) -> String {
+        "\(scheduledTask(taskID))/pause"
+    }
+
+    /// `POST` resumes the task and answers with it.
+    public static func scheduledTaskResume(_ taskID: String) -> String {
+        "\(scheduledTask(taskID))/resume"
     }
 
     /// Every project, `GET` (sorted by name ignoring case) or `POST` `{"name"}` (`201` with the new project).

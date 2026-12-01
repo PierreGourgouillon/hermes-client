@@ -82,6 +82,12 @@ public enum ScheduledTask {
         Chains(sessions).runKey(of: session) != nil
     }
 
+    /// The id that names the Run `session` belongs to: the cron session's, for the session itself and for its
+    /// forks (a fork whose parent is not in `sessions` names that parent). `nil` when it is not a Run.
+    public static func runID(of session: RemoteSession, in sessions: [RemoteSession]) -> String? {
+        Chains(sessions).runKey(of: session)
+    }
+
     /// `true` when `lhs` was active after `rhs`. Sessions without a date count as the oldest; ties go to the
     /// greater id, so the choice is stable.
     static func isMoreRecent(_ lhs: RemoteSession, than rhs: RemoteSession) -> Bool {
