@@ -60,8 +60,8 @@ struct ChatView: View {
                     ForEach(transcript.lines) { line in
                         Group {
                             if let notice = line.notice {
-                                if line.isReminder {
-                                    // The agent's reply right below says the reminder: nothing to unfold.
+                                if line.isDeliveredRun {
+                                    // The agent's reply right below gives the Run's result: nothing to unfold.
                                     NoticeRow(label: notice, details: "", systemImage: "bell")
                                 } else {
                                     NoticeRow(label: notice, details: line.text)

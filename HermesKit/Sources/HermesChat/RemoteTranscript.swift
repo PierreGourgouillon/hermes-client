@@ -22,9 +22,9 @@ public struct TranscriptLine: Identifiable, Equatable, Sendable {
     public var steps: [ActivityStep]
     /// `true` while the message is waiting in queue for earlier turns to finish.
     public var isQueued: Bool
-    /// `true` for the notice of a reminder delivered into the conversation (see `Reminder.deliveredReminder`):
-    /// the agent's reply right below says the reminder, so the notice has no details to show.
-    public let isReminder: Bool
+    /// `true` for the notice of a Run delivered into the conversation (see `ScheduledTask.deliveredRun`): the
+    /// agent's reply right below gives its result, so the notice has no details to show.
+    public let isDeliveredRun: Bool
 
     public init(
         id: String,
@@ -35,7 +35,7 @@ public struct TranscriptLine: Identifiable, Equatable, Sendable {
         notice: String? = nil,
         steps: [ActivityStep] = [],
         isQueued: Bool = false,
-        isReminder: Bool = false
+        isDeliveredRun: Bool = false
     ) {
         self.id = id
         self.role = role
@@ -45,7 +45,7 @@ public struct TranscriptLine: Identifiable, Equatable, Sendable {
         self.notice = notice
         self.steps = steps
         self.isQueued = isQueued
-        self.isReminder = isReminder
+        self.isDeliveredRun = isDeliveredRun
     }
 
     /// `true` for a line that only shows what the agent did, with no message text.
@@ -122,7 +122,7 @@ public final class RemoteTranscript: Identifiable {
     private let sidecar: (any TurnStreaming)?
     /// Messages received so far, displayed or not: the offset of the next page.
     private var received = 0
-    /// Leaves out the instance's cron prompt (see `Reminder`): set for a reminder's run and its forks.
+    /// Leaves out the instance's cron prompt (see `ScheduledTask`): set for a Run and its forks.
     private let hidesCronPrompt: Bool
     private var activeStreamCount = 0
     private var activeTasks: [UUID: Task<Void, Never>] = [:]
@@ -192,7 +192,7 @@ public final class RemoteTranscript: Identifiable {
     /// Keeps the lines a reader should see, in the order the instance returned them. The image markers the
     /// instance writes into a message are taken out of its text and become `.stored` images. Rows the instance wrote itself in the user's place become notices, see `notice(for:)`.
     ///
-    /// With `hidingCronPrompt`, a user row holding the instance's cron prompt is left out: a reminder starts
+    /// With `hidingCronPrompt`, a user row holding the instance's cron prompt is left out: a Run starts
     /// with its text.
     public static func lines(from messages: [SessionMessage], hidingCronPrompt: Bool = false) -> [TranscriptLine] {
         var lines: [TranscriptLine] = []
@@ -234,14 +234,14 @@ public final class RemoteTranscript: Identifiable {
                 }
             case "user":
                 openActivity = nil
-                if hidingCronPrompt, Reminder.isCronPrompt(message.content) {
+                if hidingCronPrompt, ScheduledTask.isCronPrompt(message.content) {
                     continue
                 }
-                if let reminder = Reminder.deliveredReminder(in: message.content) {
+                if let run = ScheduledTask.deliveredRun(in: message.content) {
                     lines.append(
                         TranscriptLine(
-                            id: message.id, role: message.role, text: reminder.text, date: message.timestamp,
-                            notice: reminder.label, isReminder: true
+                            id: message.id, role: message.role, text: run.text, date: message.timestamp,
+                            notice: run.name, isDeliveredRun: true
                         )
                     )
                 } else if let notice = notice(for: message) {

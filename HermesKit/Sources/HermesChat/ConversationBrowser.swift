@@ -217,14 +217,14 @@ public final class ConversationBrowser {
     /// `false`, and changes nothing, when the instance does not have it or cannot be reached.
     @discardableResult
     ///
-    /// A notification names a reminder's cron run: once the run was answered, its most recent fork, which holds
+    /// A notification names the Run of a Scheduled Task: once the run was answered, its most recent fork, which holds
     /// the answer, opens instead (when the loaded pages hold it; after a cold start the first page is loaded
     /// first).
     public func openLinkedSession(_ sessionID: String) async -> Bool {
         if remoteSessions.state == .idle {
             await remoteSessions.reload()
         }
-        let sessionID = remoteSessions.latestSessionID(ofReminder: sessionID)
+        let sessionID = remoteSessions.latestSessionID(ofRun: sessionID)
         if !isOpen(sessionID), remoteSessions.sessions(withIDs: [sessionID]).isEmpty {
             await remoteSessions.fetchMissing([sessionID])
         }

@@ -76,17 +76,17 @@ public final class RemoteSessionList {
 
     /// The sessions, most recent activity first: the last activity of a session, or its start time when
     /// that is missing. Sessions without any date go last. Ties are broken by id, so the order is stable.
-    /// A reminder shows once, as its most recent session (see `Reminder.collapsing(_:)`).
+    /// A Run shows once, as its most recent session (see `ScheduledTask.collapsing(_:)`).
     public var recentFirst: [RemoteSession] {
-        Self.recentFirst(Reminder.collapsing(sessions))
+        Self.recentFirst(ScheduledTask.collapsing(sessions))
     }
 
-    /// The most recent loaded session of the reminder `sessionID` belongs to, or `sessionID` itself when it is
-    /// not a reminder or has no newer session loaded: a tapped notification names the cron run, and opening it
+    /// The most recent loaded session of the Run `sessionID` belongs to, or `sessionID` itself when it is
+    /// not a Run or has no newer session loaded: a tapped notification names the cron run, and opening it
     /// again after an answer should show the fork that holds the answer.
-    public func latestSessionID(ofReminder sessionID: String) -> String {
+    public func latestSessionID(ofRun sessionID: String) -> String {
         let known = sessions + fetchedSessions.values.filter { fetched in !sessions.contains { $0.id == fetched.id } }
-        return Reminder.latestSession(of: sessionID, in: known)?.id ?? sessionID
+        return ScheduledTask.latestSession(of: sessionID, in: known)?.id ?? sessionID
     }
 
     /// The known sessions with these ids, most recent activity first: from the loaded pages, or fetched one
@@ -235,7 +235,7 @@ public final class RemoteSessionList {
             title: session.title,
             source: source,
             acceptsMessages: session.acceptsAPIMessages,
-            hidesCronPrompt: Reminder.isReminder(session, in: sessions + [session]),
+            hidesCronPrompt: ScheduledTask.isRun(session, in: sessions + [session]),
             storedImages: storedImages,
             sidecar: sidecar
         )
