@@ -120,3 +120,153 @@ struct ConversationBrowserScheduledTasksTests {
         #expect(browser.recentSessions.map(\.id) == ["old", "once"])
     }
 }
+
+@MainActor
+@Suite("ConversationBrowser scheduled task navigation")
+struct ConversationBrowserTaskNavigationTests {
+    private static let cronPrompt = "[IMPORTANT: You are running as a scheduled cron job. DELIVERY: …]\n\nSummarise"
+
+    private static let sessions = [
+        RemoteSession(id: "chat", title: "Alpha", lastActive: Date(timeIntervalSince1970: 900), source: "api_server"),
+        RemoteSession(
+            id: "fork1", title: "Morning mail #2", lastActive: Date(timeIntervalSince1970: 700), source: "api_server",
+            parentSessionID: "run1", preview: cronPrompt
+        ),
+        RemoteSession(id: "run1", title: "Morning mail", lastActive: Date(timeIntervalSince1970: 600), source: "cron", preview: cronPrompt),
+    ]
+
+    private static let mail = RecurringTask(id: "mail", name: "Morning mail", runs: [TaskRun(conversationID: "run1")])
+
+    private func makeBrowser(
+        store: FakeScheduledTaskStore = FakeScheduledTaskStore(tasks: [mail])
+    ) -> ConversationBrowser {
+        ConversationBrowser(
+            remoteSessions: RemoteSessionList(source: FakeInstance(sessions: Self.sessions)),
+            projects: ProjectList(store: FakeProjectStore(projects: [Project(id: "p1", name: "Hermes")])),
+            scheduledTasks: ScheduledTaskList(store: store, cache: FakeRunGroupingCache())
+        )
+    }
+
+    @Test("the conversations are in front at first; showing the Scheduled Tasks brings them in front")
+    func sections() async {
+        let browser = makeBrowser()
+        await browser.reloadSessions()
+        #expect(browser.section == .conversations)
+
+        browser.showScheduledTasks()
+        #expect(browser.section == .scheduledTasks)
+        browser.showConversations()
+        #expect(browser.section == .conversations)
+    }
+
+    @Test("without a sidecar there are no Scheduled Tasks to show")
+    func noSidecar() {
+        let browser = ConversationBrowser(remoteSessions: RemoteSessionList(source: FakeInstance(sessions: [])))
+        browser.showScheduledTasks()
+        browser.select(.scheduledTask("mail"))
+        #expect(browser.section == .conversations)
+        #expect(browser.openedTaskID == nil)
+    }
+
+    @Test("opening a task shows its screen in the Scheduled Tasks and closes the open conversation")
+    func openTask() async {
+        let browser = makeBrowser()
+        await browser.reloadSessions()
+        browser.select(.session("chat"))
+
+        browser.openTask("mail")
+
+        #expect(browser.section == .scheduledTasks)
+        #expect(browser.openedTaskID == "mail")
+        #expect(browser.openedTask?.name == "Morning mail")
+        #expect(browser.openedRemote == nil)
+
+        browser.openTask("unknown")
+        #expect(browser.openedTaskID == "mail")
+        browser.closeTask()
+        #expect(browser.openedTaskID == nil)
+        #expect(browser.section == .scheduledTasks)
+    }
+
+    @Test("a Run opened from its task shows over the task, as its most recent session")
+    func openRun() async throws {
+        let browser = makeBrowser()
+        await browser.reloadSessions()
+        let task = try #require(browser.scheduledTasks?.task(id: "mail"))
+        let run = try #require(task.runs.first)
+        let session = try #require(browser.session(for: run))
+        #expect(session.id == "fork1")
+
+        browser.openTask("mail")
+        browser.openRemote(session, inTask: "mail")
+
+        #expect(browser.section == .scheduledTasks)
+        #expect(browser.openedTaskID == "mail")
+        #expect(browser.selectedSessionID == "fork1")
+
+        // Back to the task's Runs.
+        browser.closeConversation()
+        #expect(browser.openedTaskID == "mail")
+        #expect(browser.openedRemote == nil)
+    }
+
+    @Test("opening an ordinary conversation brings the conversations back in front and keeps the open project")
+    func openConversation() async {
+        let browser = makeBrowser()
+        await browser.reloadSessions()
+        browser.openTask("mail")
+
+        #expect(browser.openSession("chat", inProject: "p1"))
+
+        #expect(browser.section == .conversations)
+        #expect(browser.openedProjectID == "p1")
+        // The task stays open behind, for when the Scheduled Tasks come back in front.
+        #expect(browser.openedTaskID == "mail")
+    }
+
+    @Test("the notification of a Run opens it inside its task, as the fork that holds the reply")
+    func linkedRun() async {
+        let browser = makeBrowser()
+
+        #expect(await browser.openLinkedSession("run1"))
+
+        #expect(browser.section == .scheduledTasks)
+        #expect(browser.openedTaskID == "mail")
+        #expect(browser.selectedSessionID == "fork1")
+    }
+
+    @Test("the notification of a Run that belongs to no task opens it among the conversations")
+    func linkedOtherRun() async {
+        let browser = makeBrowser(store: FakeScheduledTaskStore(tasks: []))
+
+        #expect(await browser.openLinkedSession("run1"))
+
+        #expect(browser.section == .conversations)
+        #expect(browser.openedTaskID == nil)
+        #expect(browser.selectedSessionID == "fork1")
+    }
+
+    @Test("the open task's screen closes once the sidecar no longer lists the task")
+    func taskGone() async {
+        let store = FakeScheduledTaskStore(tasks: [Self.mail])
+        let browser = makeBrowser(store: store)
+        await browser.reloadSessions()
+        browser.openTask("mail")
+
+        await store.set([])
+        await browser.reloadScheduledTasks()
+
+        #expect(browser.openedTaskID == nil)
+    }
+
+    @Test("a new conversation goes to the conversations")
+    func newConversation() async throws {
+        let browser = makeBrowser()
+        await browser.reloadSessions()
+        browser.showScheduledTasks()
+
+        try await browser.createConversation()
+
+        #expect(browser.section == .conversations)
+    }
+}

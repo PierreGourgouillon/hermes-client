@@ -16,6 +16,11 @@ struct ConversationListView: View {
     var onSelectSession: ((RemoteSession) -> Void)? = nil
     /// When provided (Mac sidebar), tapping a project calls it instead of pushing a navigation link.
     var onOpenProject: ((String) -> Void)? = nil
+    /// Whether the list starts with the "Scheduled Tasks" row (split view with a sidecar; on iPhone they are
+    /// a tab).
+    var showsScheduledTasks = false
+    /// When provided (Mac sidebar), tapping that row calls it instead of pushing a navigation link.
+    var onOpenScheduledTasks: (() -> Void)? = nil
 
     /// The id of the session being renamed, and the title being typed.
     @State private var renaming: String?
@@ -37,6 +42,9 @@ struct ConversationListView: View {
 
     var body: some View {
         List {
+            if showsScheduledTasks, !isSearching {
+                scheduledTasksRow
+            }
             if let projects = browser.projects, !isSearching || !matchingProjects.isEmpty {
                 Section {
                     ForEach(matchingProjects) { project in
@@ -159,6 +167,31 @@ struct ConversationListView: View {
     /// conversations inside projects are not searched.
     private var matchingProjects: [Project] {
         browser.projects?.projects.matching(query) ?? []
+    }
+
+    /// One line at the top of the sidebar: a clock and "Scheduled Tasks".
+    private var scheduledTasksRow: some View {
+        let label = Label {
+            Text("Scheduled Tasks")
+        } icon: {
+            Image(systemName: "clock")
+                .foregroundStyle(.primary)
+        }
+        .lineLimit(1)
+        .listItemTint(.monochrome)
+        return Group {
+            if let onOpenScheduledTasks {
+                Button(action: onOpenScheduledTasks) {
+                    label.modifier(SelectableRow(isSelectable: true, isSelected: false))
+                }
+                .buttonStyle(.plain)
+            } else {
+                NavigationLink(value: SidebarItem.scheduledTasks) {
+                    label
+                }
+            }
+        }
+        .listRowSeparator(.hidden)
     }
 
     private var projectsHeader: some View {

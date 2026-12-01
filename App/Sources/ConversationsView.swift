@@ -4,13 +4,15 @@ import SwiftUI
 
 /// Main screen: adaptive navigation, driven by what the browser has open.
 ///
-/// - Compact width (iPhone, narrow iPad window): a single `NavigationStack`. The list, then a project screen,
-///   then a chat.
-/// - Regular width (iPad, Mac): a two-column `NavigationSplitView`. The sidebar holds the list and, pushed in
-///   it, a project screen; the detail column shows the open conversation.
+/// - Compact width (iPhone, narrow iPad window): a tab bar with two tabs, each its own `NavigationStack`.
+///   "Conversations": the list, then a project screen, then a chat. "Scheduled" (only with a sidecar): the
+///   recurring Scheduled Tasks, then a task's screen, then one of its Runs. The tab bar hides in a chat.
+/// - Regular width (iPad, Mac): a two-column `NavigationSplitView`, without a tab bar. The sidebar holds the
+///   list and, pushed in it, a project screen, the Scheduled Tasks or one task; the detail column shows the
+///   open conversation.
 ///
-/// The browser (`openedProjectID`, the open transcript) is the single source of truth. Each layout keeps a path
-/// of `SidebarItem`s: a change of path opens or closes things in the browser, and a change in the browser (a new
+/// The browser (`section`, `openedProjectID`, `openedTaskID`, the open transcript) is the single source of
+/// truth. Each layout keeps paths of `SidebarItem`s: a change of path opens or closes things in the browser, and a change in the browser (a new
 /// conversation, a new or deleted project, a fork) rebuilds the paths. Both directions converge, so they do not
 /// loop.
 struct ConversationsView: View {
@@ -22,9 +24,12 @@ struct ConversationsView: View {
     /// Why the last action on a conversation failed, shown in an alert.
     @State private var failure: String?
 
-    /// Compact layout: the whole stack, an optional project then an optional conversation.
+    /// Compact layout, Conversations tab: an optional project then an optional conversation.
     @State private var stackPath: [SidebarItem] = []
-    /// Regular layout: the sidebar stack, the open project at most. The conversation shows in the detail column.
+    /// Compact layout, Scheduled tab: an optional task then an optional Run.
+    @State private var tasksPath: [SidebarItem] = []
+    /// Regular layout: the sidebar stack, the open project at most, or the Scheduled Tasks and the open task
+    /// at most. The conversation shows in the detail column.
     @State private var sidebarPath: [SidebarItem] = []
 
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -60,11 +65,23 @@ struct ConversationsView: View {
         .onChange(of: isCompact) { syncPathsFromBrowser() }
         .onChange(of: browser.openedProjectID) { syncPathsFromBrowser() }
         .onChange(of: browser.selectedSessionID) { syncPathsFromBrowser() }
+        .onChange(of: browser.openedTaskID) { syncPathsFromBrowser() }
+        .onChange(of: browser.section) { syncPathsFromBrowser() }
         .onChange(of: stackPath) { _, path in
             if isCompact { apply(path) }
         }
+        .onChange(of: tasksPath) { _, path in
+            if isCompact { applyTasks(path) }
+        }
         .onChange(of: sidebarPath) { _, path in
-            if !isCompact { apply(path) }
+            if !isCompact { applySidebar(path) }
+        }
+        // Back in front, or a notification while in front (a Run just ended): the tasks may have changed.
+        .onChange(of: opensLinks) { _, isActive in
+            if isActive { Task { await browser.reloadScheduledTasks() } }
+        }
+        .onChange(of: router.notificationsReceived) {
+            Task { await browser.reloadSessions() }
         }
         // ⌘N in the menu bar, see `NewConversationCommand`.
         .focusedSceneValue(\.newConversation, newConversationAction)
@@ -105,7 +122,44 @@ struct ConversationsView: View {
 
     // MARK: - Compact (iPhone)
 
+    /// The tab bar is kept with its single tab when there is no sidecar, so the app looks the same either way.
     private var compactBody: some View {
+        TabView(selection: sectionBinding) {
+            Tab("Conversations", systemImage: "bubble.left.and.bubble.right", value: ConversationBrowser.Section.conversations) {
+                conversationsStack
+            }
+            if browser.scheduledTasks != nil {
+                Tab("Scheduled", systemImage: "clock", value: ConversationBrowser.Section.scheduledTasks) {
+                    tasksStack
+                }
+            }
+        }
+    }
+
+    private var sectionBinding: Binding<ConversationBrowser.Section> {
+        Binding(
+            get: { browser.section },
+            set: { $0 == .scheduledTasks ? browser.showScheduledTasks() : browser.showConversations() }
+        )
+    }
+
+    private var tasksStack: some View {
+        NavigationStack(path: $tasksPath) {
+            ScheduledTasksView(browser: browser)
+                .navigationDestination(for: SidebarItem.self) { item in
+                    switch item {
+                    case .scheduledTask(let taskID):
+                        ScheduledTaskView(browser: browser, taskID: taskID)
+                    case .session(let sessionID):
+                        OpenConversationView(browser: browser, sessionID: sessionID)
+                    case .project, .scheduledTasks:
+                        EmptyView()
+                    }
+                }
+        }
+    }
+
+    private var conversationsStack: some View {
         NavigationStack(path: $stackPath) {
             ConversationListView(browser: browser, failure: $failure)
                 .navigationTitle("Conversations")
@@ -120,6 +174,8 @@ struct ConversationsView: View {
                         projectScreen(projectID, onSelectSession: nil)
                     case .session(let sessionID):
                         OpenConversationView(browser: browser, sessionID: sessionID)
+                    case .scheduledTasks, .scheduledTask:
+                        EmptyView()
                     }
                 }
         }
@@ -158,45 +214,57 @@ struct ConversationsView: View {
     @ViewBuilder
     private var sidebar: some View {
         #if os(macOS)
-            if let projectID = sidebarPath.last?.projectID {
+            if case .scheduledTask(let taskID)? = sidebarPath.last {
+                taskScreen(taskID)
+                    .sidebarBackRow("Scheduled Tasks") { sidebarPath = [.scheduledTasks] }
+                    .id(taskID)
+            } else if sidebarPath.last == .scheduledTasks {
+                ScheduledTasksView(browser: browser, onOpenTask: { sidebarPath = [.scheduledTasks, .scheduledTask($0)] })
+                    .sidebarBackRow("Conversations") { sidebarPath = [] }
+            } else if let projectID = sidebarPath.last?.projectID {
                 projectScreen(projectID) { browser.openRemote($0, inProject: projectID) }
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        Button {
-                            sidebarPath = []
-                        } label: {
-                            Label("Conversations", systemImage: "chevron.backward")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .keyboardShortcut("[", modifiers: .command)
-                        .help("Back to the conversations (⌘[)")
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                    }
+                    .sidebarBackRow("Conversations") { sidebarPath = [] }
                     .id(projectID)
             } else {
-                conversationList(onOpenProject: { sidebarPath = [.project($0)] })
+                conversationList(
+                    onOpenProject: { sidebarPath = [.project($0)] },
+                    onOpenScheduledTasks: { sidebarPath = [.scheduledTasks] }
+                )
             }
         #else
             NavigationStack(path: $sidebarPath) {
-                conversationList(onOpenProject: nil)
+                conversationList(onOpenProject: nil, onOpenScheduledTasks: nil)
                     .navigationDestination(for: SidebarItem.self) { item in
-                        if case .project(let projectID) = item {
+                        switch item {
+                        case .project(let projectID):
                             projectScreen(projectID) { browser.openRemote($0, inProject: projectID) }
+                        case .scheduledTasks:
+                            ScheduledTasksView(browser: browser)
+                        case .scheduledTask(let taskID):
+                            taskScreen(taskID)
+                        case .session:
+                            EmptyView()
                         }
                     }
             }
         #endif
     }
 
-    private func conversationList(onOpenProject: ((String) -> Void)?) -> some View {
+    /// A task's screen in the sidebar: a Run opens in the detail column, over its task.
+    private func taskScreen(_ taskID: String) -> some View {
+        ScheduledTaskView(browser: browser, taskID: taskID) { browser.openRemote($0, inTask: taskID) }
+    }
+
+    private func conversationList(
+        onOpenProject: ((String) -> Void)?, onOpenScheduledTasks: (() -> Void)?
+    ) -> some View {
         ConversationListView(
             browser: browser,
             failure: $failure,
             onSelectSession: { browser.openRemote($0) },
-            onOpenProject: onOpenProject
+            onOpenProject: onOpenProject,
+            showsScheduledTasks: browser.scheduledTasks != nil,
+            onOpenScheduledTasks: onOpenScheduledTasks
         )
         .navigationTitle("Conversations")
         .sidebarToolbar(
@@ -221,6 +289,8 @@ struct ConversationsView: View {
     /// Opens in the browser what a path shows: the last project in it, and in the compact stack the last
     /// conversation. Leaving a chat closes the conversation, leaving a project screen closes the project.
     private func apply(_ path: [SidebarItem]) {
+        // The Conversations tab while the Scheduled tab is in front: the open conversation is not its own.
+        if isCompact, browser.section != .conversations { return }
         let projectID = path.lazy.compactMap(\.projectID).last
         if let sessionID = path.lazy.compactMap(\.sessionID).last {
             browser.openSession(sessionID, inProject: projectID)
@@ -237,23 +307,77 @@ struct ConversationsView: View {
         }
     }
 
-    /// Rebuilds both paths from what the browser has open. A chat already pushed for the open conversation is
+    /// The Scheduled tab's stack: the last task in it, then the last Run. Leaving a Run closes the
+    /// conversation, leaving a task's screen closes the task.
+    private func applyTasks(_ path: [SidebarItem]) {
+        guard browser.section == .scheduledTasks else { return }
+        let taskID = path.lazy.compactMap(\.taskID).last
+        if let sessionID = path.lazy.compactMap(\.sessionID).last {
+            browser.openSession(sessionID, inTask: taskID)
+            return
+        }
+        if browser.openedRemote != nil {
+            browser.closeConversation()
+        }
+        if let taskID {
+            browser.openTask(taskID)
+        } else if browser.openedTaskID != nil {
+            browser.closeTask()
+        }
+    }
+
+    /// The sidebar of the split view: the Scheduled Tasks and the open task at most, or the open project at
+    /// most. The conversation in the detail column is not in the path.
+    private func applySidebar(_ path: [SidebarItem]) {
+        if path.contains(.scheduledTasks) {
+            if let taskID = path.lazy.compactMap(\.taskID).last {
+                browser.openTask(taskID)
+            } else {
+                browser.showScheduledTasks()
+                if browser.openedTaskID != nil {
+                    browser.closeTask()
+                }
+            }
+            return
+        }
+        if browser.section == .scheduledTasks {
+            browser.showConversations()
+            browser.closeTask()
+        }
+        apply(path)
+    }
+
+    /// Rebuilds the paths from what the browser has open. A chat already pushed for the open conversation is
     /// kept, even when a fork changed the id its row carries.
     private func syncPathsFromBrowser() {
         let project = browser.openedProjectID.map { [SidebarItem.project($0)] } ?? []
+        let task = browser.openedTaskID.map { [SidebarItem.scheduledTask($0)] } ?? []
+        let inTasks = browser.section == .scheduledTasks
         var stack = project
+        var tasks = task
         if let selected = browser.selectedSessionID {
-            if case .session(let pushed)? = stackPath.last, browser.isOpen(pushed) {
-                stack.append(.session(pushed))
+            let current = inTasks ? tasksPath : stackPath
+            let item: SidebarItem
+            if case .session(let pushed)? = current.last, browser.isOpen(pushed) {
+                item = .session(pushed)
             } else {
-                stack.append(.session(selected))
+                item = .session(selected)
+            }
+            if inTasks {
+                tasks.append(item)
+            } else {
+                stack.append(item)
             }
         }
         if stackPath != stack {
             stackPath = stack
         }
-        if sidebarPath != project {
-            sidebarPath = project
+        if tasksPath != tasks {
+            tasksPath = tasks
+        }
+        let sidebar = inTasks ? [SidebarItem.scheduledTasks] + task : project
+        if sidebarPath != sidebar {
+            sidebarPath = sidebar
         }
     }
 
@@ -350,7 +474,33 @@ extension SidebarItem {
     fileprivate var sessionID: String? {
         if case .session(let id) = self { id } else { nil }
     }
+
+    fileprivate var taskID: String? {
+        if case .scheduledTask(let id) = self { id } else { nil }
+    }
 }
+
+#if os(macOS)
+    extension View {
+        /// The back row at the top of a screen that took the place of the sidebar's list (⌘[): on macOS a List
+        /// pushed in a sidebar stack is never drawn.
+        fileprivate func sidebarBackRow(_ title: String, action: @escaping () -> Void) -> some View {
+            safeAreaInset(edge: .top, spacing: 0) {
+                Button(action: action) {
+                    Label(title, systemImage: "chevron.backward")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("[", modifiers: .command)
+                .help("Back (⌘[)")
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
+        }
+    }
+#endif
 
 /// The chat pushed in the compact stack: the browser's open transcript, once it is this conversation. The
 /// transcript comes from the browser, never built here, so it survives the view being rebuilt.
@@ -359,11 +509,17 @@ private struct OpenConversationView: View {
     let sessionID: String
 
     var body: some View {
-        if let transcript = browser.openedRemote, browser.isOpen(sessionID) {
-            ChatView(transcript: transcript)
-                .id(transcript.sessionID)
-        } else {
-            ProgressView()
+        Group {
+            if let transcript = browser.openedRemote, browser.isOpen(sessionID) {
+                ChatView(transcript: transcript)
+                    .id(transcript.sessionID)
+            } else {
+                ProgressView()
+            }
         }
+        // The composer takes the place of the tab bar.
+        #if os(iOS)
+            .toolbar(.hidden, for: .tabBar)
+        #endif
     }
 }
