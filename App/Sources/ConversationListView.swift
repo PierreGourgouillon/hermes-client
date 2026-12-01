@@ -147,8 +147,12 @@ struct ConversationListView: View {
 
     /// The conversations in no project, most recently used first, narrowed to the titles that match the search
     /// query (case and accents ignored). The search covers the sessions loaded so far.
+    ///
+    /// The Runs grouped under a recurring Scheduled Task are not in Recents, but a search still finds them.
     private var sessions: [RemoteSession] {
-        browser.recentSessions.matching(query)
+        let recents = browser.recentSessions.matching(query)
+        guard isSearching else { return recents }
+        return recents + browser.groupedRunSessions.matching(query)
     }
 
     /// The projects in the sidecar order (by name), narrowed to the names that match the search query. The
