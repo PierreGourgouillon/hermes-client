@@ -32,6 +32,10 @@ jobs:
     name: App build
     runs-on: xcode-27
     timeout-minutes: 30
+    env:
+      # Bundle identifier read by Project.swift. This build is only compiled, never installed: a neutral id
+      # does when the repository variable is not there (a pull request from a fork).
+      TUIST_BUNDLE_ID_PREFIX: ${{ vars.TUIST_BUNDLE_ID_PREFIX || 'dev.example.hermes' }}
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5

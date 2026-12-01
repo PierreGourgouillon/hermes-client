@@ -1,25 +1,39 @@
 import ProjectDescription
 
-/// Bundle identifier of the app. Override it with `TUIST_BUNDLE_ID_PREFIX`
-/// (e.g. in an untracked `mise.local.toml`) to sign with another team.
-let bundleIdPrefix: String = if case let .string(value) = Environment.bundleIdPrefix, !value.isEmpty {
-    value
-} else {
-    "dev.mtmcapital.hermes"
-}
+// The settings of an installation come from the environment: `.env` (ignored by git, a copy of `.env.example`,
+// loaded by mise), repository variables in CI, workflow variables in Xcode Cloud. Nothing specific to someone's
+// setup (team, bundle id) is written in this file.
+
+/// Bundle identifier of the app (`TUIST_BUNDLE_ID_PREFIX`), also the prefix of the widget's and the tests'.
+/// Required: it decides which app this build is on a device, and which app the sidecar's pushes reach.
+let bundleIdPrefix: String = {
+    guard case let .string(value) = Environment.bundleIdPrefix, !value.isEmpty else {
+        fatalError(
+            """
+            TUIST_BUNDLE_ID_PREFIX is not set. Copy .env.example to .env, fill it in, and run `mise run generate` \
+            (in CI: a repository variable; in Xcode Cloud: a workflow environment variable).
+            """
+        )
+    }
+    return value
+}()
 let deploymentTargets: DeploymentTargets = .multiplatform(iOS: "27.0", macOS: "27.0")
 
-/// Apple Developer team used for automatic code signing. Override it with
-/// `TUIST_DEVELOPMENT_TEAM` (e.g. in an untracked `mise.local.toml`).
-let developmentTeam: String = if case let .string(value) = Environment.developmentTeam, !value.isEmpty {
+/// Apple Developer team used for automatic code signing (`TUIST_DEVELOPMENT_TEAM`). Optional: simulator builds
+/// and the ad hoc signed CI builds need none; a device build without one fails at signing.
+let developmentTeam: String? = if case let .string(value) = Environment.developmentTeam, !value.isEmpty {
     value
 } else {
-    "S4J5D3N22R"
+    nil
 }
 
-/// Push notifications (`TUIST_PUSH_NOTIFICATIONS=1`, e.g. in an untracked `mise.local.toml`). Off by default:
-/// the push entitlement needs an App ID with the Push Notifications capability, which the default team's App ID
-/// and the ad hoc signed CI builds do not have. When on, the app target gets the `aps-environment` entitlement
+/// Code signing: automatic, with the team when there is one.
+let signingSettings: SettingsDictionary = developmentTeam.map { SettingsDictionary().automaticCodeSigning(devTeam: $0) }
+    ?? ["CODE_SIGN_STYLE": "Automatic"]
+
+/// Push notifications (`TUIST_PUSH_NOTIFICATIONS=1`). Off by default: the push entitlement needs an App ID with
+/// the Push Notifications capability and a provisioning profile, which builds signed ad hoc without a team (the
+/// macOS CI builds) cannot have. When on, the app target gets the `aps-environment` entitlement
 /// (`development` in Debug, `production` in Release) and the Info.plist key `HermesAPSEnvironment`, which shows
 /// the Notifications setting.
 let pushNotifications = Environment.pushNotifications.getBoolean(default: false)
@@ -63,7 +77,7 @@ let project = Project(
             "SWIFT_UPCOMING_FEATURE_INFER_ISOLATED_CONFORMANCES": "YES",
             "ENABLE_USER_SCRIPT_SANDBOXING": "YES",
             // Build number (CFBundleVersion). CI previews override it with a
-            // unique value per run, see .github/workflows/preview.yml.
+            // unique value per run, see .github/workflows/preview-*.yml.
             "CURRENT_PROJECT_VERSION": "1",
             // macOS: sandboxed app that only needs outgoing connections to the
             // Hermes instance. Ignored by the iOS SDK.
@@ -72,7 +86,7 @@ let project = Project(
             // macOS: the microphone, for dictation. Ignored by the iOS SDK.
             "ENABLE_RESOURCE_ACCESS_AUDIO_INPUT": "YES",
             "ENABLE_HARDENED_RUNTIME": "YES",
-        ].automaticCodeSigning(devTeam: developmentTeam)
+        ].merging(signingSettings) { _, signing in signing }
     ),
     targets: [
         .target(

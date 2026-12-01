@@ -15,8 +15,12 @@ permissions:
   id-token: write # Tuist OIDC authentication
 
 env:
-  # Tuist server project, read by Tuist.swift. Update if the Tuist project uses a different handle.
-  TUIST_SERVER_FULL_HANDLE: mtm-capital/hermes-client
+  # The settings of this repository's installation, as repository variables with the names of `.env.example`
+  # (Settings > Secrets and variables > Actions > Variables). Nothing specific to it is written here.
+  # Tuist server project, read by Tuist.swift.
+  TUIST_SERVER_FULL_HANDLE: ${{ vars.TUIST_SERVER_FULL_HANDLE }}
+  # Bundle identifier of the app, read by Project.swift. Required.
+  TUIST_BUNDLE_ID_PREFIX: ${{ vars.TUIST_BUNDLE_ID_PREFIX }}
 
 jobs:
   preview:

@@ -87,9 +87,10 @@ DerivedData/
 .build/
 Package.resolved
 
-## Secrets: never commit keys or local configuration
+## Secrets and the settings of an installation: never committed. `.env.example` lists the settings.
 *.env
 .env*
+!.env.example
 secrets.xcconfig
 Config/Local*.xcconfig
 
@@ -102,5 +103,5 @@ Config/Local*.xcconfig
 Derived/
 .tuist-bin/
 
-## mise: per-machine overrides (signing team, bundle id)
+## mise: per-machine overrides. The settings of an installation go in `.env`.
 mise.local.toml
