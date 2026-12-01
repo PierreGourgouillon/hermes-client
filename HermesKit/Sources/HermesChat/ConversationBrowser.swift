@@ -10,10 +10,13 @@ public enum ConversationTitle {
     public static let placeholder = "New conversation"
 }
 
-/// What the sidebar selects: a project, or a conversation outside any project.
+/// What the navigation shows: a project, a conversation, the list of the recurring Scheduled Tasks, or one of
+/// them.
 public enum SidebarItem: Hashable, Sendable {
     case project(String)
     case session(String)
+    case scheduledTasks
+    case scheduledTask(String)
 }
 
 /// The conversation list, the projects, and what is open: a conversation or a project.
@@ -45,6 +48,18 @@ public final class ConversationBrowser {
     public let scheduledTasks: ScheduledTaskList?
     /// The open project, or `nil`.
     public private(set) var openedProjectID: String?
+    /// The two parts of the app: the conversations (projects and Recents), and the recurring Scheduled Tasks.
+    /// A tab each on iPhone, two contents of the sidebar elsewhere.
+    public enum Section: Hashable, Sendable {
+        case conversations
+        case scheduledTasks
+    }
+
+    /// The part of the app in front. The open conversation belongs to it: a Run opened from its task shows
+    /// over that task, any other conversation over the list or its project.
+    public private(set) var section: Section = .conversations
+    /// The recurring Scheduled Task whose screen is open, or `nil`.
+    public private(set) var openedTaskID: String?
     /// `true` while a new session is being created on the instance.
     public private(set) var isCreating = false
     /// Why the last change of project membership failed, for an alert that does not block the chat. `nil` once
@@ -128,6 +143,51 @@ public final class ConversationBrowser {
         openedProjectID.flatMap { projects?.project(id: $0) }
     }
 
+    /// The open recurring Scheduled Task, or `nil`.
+    public var openedTask: RecurringTask? {
+        openedTaskID.flatMap { scheduledTasks?.task(id: $0) }
+    }
+
+    /// Brings the Scheduled Tasks in front. Without a sidecar there are none: ignored.
+    public func showScheduledTasks() {
+        guard scheduledTasks != nil else { return }
+        section = .scheduledTasks
+    }
+
+    /// Brings the conversations in front. The open task, if any, stays open behind.
+    public func showConversations() {
+        section = .conversations
+    }
+
+    /// Opens the screen of a recurring Scheduled Task, closing the open conversation. An id missing from the
+    /// tasks is ignored.
+    public func openTask(_ taskID: String) {
+        guard scheduledTasks?.task(id: taskID) != nil else { return }
+        section = .scheduledTasks
+        guard openedTaskID != taskID else { return }
+        closeOpened()
+        openedTaskID = taskID
+    }
+
+    /// Closes the open task's screen and keeps the rest: back from a task to the list of tasks.
+    public func closeTask() {
+        openedTaskID = nil
+    }
+
+    /// The session to show for a Run: its most recent one (the fork that holds the reply, once replied to).
+    /// `nil` while the loaded pages do not hold it (see `loadRuns(of:)`), or once it is gone from the instance.
+    public func session(for run: TaskRun) -> RemoteSession? {
+        let known = remoteSessions.sessions(withIDs: [run.conversationID])
+        let latestID = remoteSessions.latestSessionID(ofRun: run.conversationID)
+        return remoteSessions.sessions(withIDs: [latestID]).first ?? known.first
+    }
+
+    /// Reloads the recurring Scheduled Tasks alone: when their screen shows, or the app comes back in front.
+    public func reloadScheduledTasks() async {
+        await scheduledTasks?.reload()
+        syncOpenedTask()
+    }
+
     /// Creates a session on the instance and opens it.
     ///
     /// With a `projectID`, the session is put in that project before it opens, and opens over the project
@@ -150,6 +210,7 @@ public final class ConversationBrowser {
         }
         closeOpened()
         openedProjectID = keptProjectID
+        section = .conversations
         let transcript = remoteSessions.transcript(for: session)
         transcript.markEmpty()
         watch(transcript)
@@ -173,9 +234,10 @@ public final class ConversationBrowser {
     /// A session left while its reply was streaming opens on the same transcript, with the reply still arriving.
     ///
     /// With a `projectID`, the conversation opens over that project's screen, which stays selected in the
-    /// sidebar. Without one, the open project closes.
-    public func openRemote(_ session: RemoteSession, inProject projectID: String? = nil) {
-        openedProjectID = projectID.flatMap { projects?.project(id: $0) != nil ? $0 : nil }
+    /// sidebar. Without one, the open project closes. With a `taskID` (a Run opened from its task), it opens
+    /// over that task's screen, in the Scheduled Tasks, and the open project is left as it is.
+    public func openRemote(_ session: RemoteSession, inProject projectID: String? = nil, inTask taskID: String? = nil) {
+        place(inProject: projectID, inTask: taskID)
         // After a fork the sidebar row carries the fork's id, which is the transcript's active session.
         if let openedRemote, openedRemote.sessionID == session.id || openedRemote.activeSessionID == session.id {
             return
@@ -217,6 +279,10 @@ public final class ConversationBrowser {
             openProject(projectID)
         case .session(let sessionID):
             selectSession(sessionID)
+        case .scheduledTasks:
+            showScheduledTasks()
+        case .scheduledTask(let taskID):
+            openTask(taskID)
         case nil:
             openedProjectID = nil
             closeOpened()
@@ -250,14 +316,27 @@ public final class ConversationBrowser {
     /// Opens the known session with this id (from the loaded pages, or fetched for a project), over the
     /// project with `projectID` if any. Returns `false`, and changes nothing, for an id not known yet.
     @discardableResult
-    public func openSession(_ sessionID: String, inProject projectID: String? = nil) -> Bool {
+    public func openSession(
+        _ sessionID: String, inProject projectID: String? = nil, inTask taskID: String? = nil
+    ) -> Bool {
         if isOpen(sessionID) {
-            openedProjectID = projectID.flatMap { projects?.project(id: $0) != nil ? $0 : nil }
+            place(inProject: projectID, inTask: taskID)
             return true
         }
         guard let session = remoteSessions.sessions(withIDs: [sessionID]).first else { return false }
-        openRemote(session, inProject: projectID)
+        openRemote(session, inProject: projectID, inTask: taskID)
         return true
+    }
+
+    /// Says over what the conversation being opened shows: a task's screen, a project's, or the list.
+    private func place(inProject projectID: String?, inTask taskID: String?) {
+        if let taskID, scheduledTasks?.task(id: taskID) != nil {
+            openedTaskID = taskID
+            section = .scheduledTasks
+            return
+        }
+        section = .conversations
+        openedProjectID = projectID.flatMap { projects?.project(id: $0) != nil ? $0 : nil }
     }
 
     /// Opens the session with this id for a link into the app (a tapped notification), over its project if it
@@ -268,15 +347,26 @@ public final class ConversationBrowser {
     /// A notification names the Run of a Scheduled Task: once the run was answered, its most recent fork, which holds
     /// the answer, opens instead (when the loaded pages hold it; after a cold start the first page is loaded
     /// first).
+    ///
+    /// The Run of a recurring Scheduled Task opens over its task's screen, so that going back leads to the
+    /// task's other Runs. The tasks are loaded first when they are not, or do not hold this Run yet (it just
+    /// ended).
     public func openLinkedSession(_ sessionID: String) async -> Bool {
         if remoteSessions.state == .idle {
             await remoteSessions.reload()
         }
+        if let scheduledTasks, scheduledTasks.task(containingRun: sessionID) == nil,
+           scheduledTasks.availability == .unknown || scheduledTasks.availability == .available {
+            await scheduledTasks.reload()
+        }
+        let taskID = scheduledTasks?.task(containingRun: sessionID)?.id
         let sessionID = remoteSessions.latestSessionID(ofRun: sessionID)
         if !isOpen(sessionID), remoteSessions.sessions(withIDs: [sessionID]).isEmpty {
             await remoteSessions.fetchMissing([sessionID])
         }
-        return openSession(sessionID, inProject: projects?.project(containing: sessionID)?.id)
+        return openSession(
+            sessionID, inProject: taskID == nil ? projects?.project(containing: sessionID)?.id : nil, inTask: taskID
+        )
     }
 
     /// Clears `projectNotice` once the alert is dismissed.
@@ -318,6 +408,7 @@ public final class ConversationBrowser {
         await tasksReloaded
         syncOpenedTitle()
         syncOpenedProject()
+        syncOpenedTask()
         await checkActiveStreams()
     }
 
@@ -491,10 +582,6 @@ public final class ConversationBrowser {
         await projects?.reload()
     }
 
-    private func reloadScheduledTasks() async {
-        await scheduledTasks?.reload()
-    }
-
     /// Closes the open project once the sidecar no longer lists it (deleted here or elsewhere). Kept while the
     /// projects cannot be loaded: it may come back.
     private func syncOpenedProject() {
@@ -502,6 +589,15 @@ public final class ConversationBrowser {
               projects.project(id: openedProjectID) == nil
         else { return }
         self.openedProjectID = nil
+    }
+
+    /// Closes the open task's screen once the sidecar no longer lists the task (deleted here or elsewhere).
+    /// Kept while the tasks cannot be loaded: it may come back.
+    private func syncOpenedTask() {
+        guard let openedTaskID, let scheduledTasks, scheduledTasks.state == .loaded,
+              scheduledTasks.task(id: openedTaskID) == nil
+        else { return }
+        self.openedTaskID = nil
     }
 
     private func syncOpenedTitle() {

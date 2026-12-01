@@ -54,6 +54,9 @@ public final class RemoteSessionList {
     /// Ids the instance answered `404` for.
     private var orphanIDs: Set<String> = []
     private var fetchingIDs: Set<String> = []
+    /// The start of the first reply of the sessions asked for (see `loadReplyPreview(of:)`).
+    private var replyPreviews: [String: String] = [:]
+    private var loadingPreviews: Set<String> = []
     private let storedImages: StoredImageLoader?
     private let sidecar: (any TurnStreaming)?
     /// Number of unpinned rows received so far, which is the offset of the next page.
@@ -98,6 +101,33 @@ public final class RemoteSessionList {
         let listed = Set(found.map(\.id))
         found += wanted.subtracting(listed).compactMap { fetchedSessions[$0] }
         return Self.recentFirst(found)
+    }
+
+    /// How many characters of a Run's reply a row shows at most.
+    static let replyPreviewLength = 200
+
+    /// The start of the first reply in a session, once `loadReplyPreview(of:)` read it: what a Run said. The
+    /// list itself only has the session's first user message, which for a Run is the instance's prompt.
+    public func replyPreview(of sessionID: String) -> String? {
+        replyPreviews[sessionID]
+    }
+
+    /// Reads the start of the first reply of a session, once: one request, for the row of a Run. Nothing is
+    /// kept when the session has no reply or cannot be read; it is then asked again next time.
+    public func loadReplyPreview(of sessionID: String) async {
+        guard replyPreviews[sessionID] == nil, !loadingPreviews.contains(sessionID) else { return }
+        loadingPreviews.insert(sessionID)
+        defer { loadingPreviews.remove(sessionID) }
+        guard let page = try? await source.listSessionMessages(sessionID: sessionID, limit: 50, offset: 0) else {
+            return
+        }
+        let reply = page.messages.lazy
+            .filter { $0.role == "assistant" }
+            .compactMap { ($0.displayContent ?? $0.content)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        guard let reply else { return }
+        let oneLine = reply.split(whereSeparator: \.isNewline).joined(separator: " ")
+        replyPreviews[sessionID] = String(oneLine.prefix(Self.replyPreviewLength))
     }
 
     /// `true` when every one of these ids is known or an orphan: nothing is left to fetch.

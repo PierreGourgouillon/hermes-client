@@ -17,9 +17,18 @@ public final class AppLinkRouter {
     /// The link no window has taken yet.
     public private(set) var pendingLink: AppLink?
 
+    /// Counts the notifications received while the app is in front: windows reload what they show when it
+    /// changes (a Run just ended).
+    public private(set) var notificationsReceived = 0
+
     private var windows: [UUID: @MainActor (String) -> Bool] = [:]
 
     public init() {}
+
+    /// A notification arrived while the app is in front.
+    public func noteNotificationReceived() {
+        notificationsReceived += 1
+    }
 
     /// Leaves a link for a window to take. A newer link replaces one not taken yet.
     public func open(_ link: AppLink) {

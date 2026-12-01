@@ -96,6 +96,8 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let link = AppLink(notificationUserInfo: notification.request.content.userInfo)
+        // The windows reload what they show: a Run that just ended joins its task.
+        router.noteNotificationReceived()
         return router.shouldPresentNotification(for: link) ? [.banner, .sound, .list] : []
     }
 
