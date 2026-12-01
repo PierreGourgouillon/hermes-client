@@ -145,7 +145,7 @@ struct ConversationsView: View {
 
     private var tasksStack: some View {
         NavigationStack(path: $tasksPath) {
-            ScheduledTasksView(browser: browser)
+            ScheduledTasksView(browser: browser, startTask: startTaskConversation)
                 .navigationDestination(for: SidebarItem.self) { item in
                     switch item {
                     case .scheduledTask(let taskID):
@@ -219,7 +219,7 @@ struct ConversationsView: View {
                     .sidebarBackRow("Scheduled Tasks") { sidebarPath = [.scheduledTasks] }
                     .id(taskID)
             } else if sidebarPath.last == .scheduledTasks {
-                ScheduledTasksView(browser: browser, onOpenTask: { sidebarPath = [.scheduledTasks, .scheduledTask($0)] })
+                ScheduledTasksView(browser: browser, startTask: startTaskConversation, onOpenTask: { sidebarPath = [.scheduledTasks, .scheduledTask($0)] })
                     .sidebarBackRow("Conversations") { sidebarPath = [] }
             } else if let projectID = sidebarPath.last?.projectID {
                 projectScreen(projectID) { browser.openRemote($0, inProject: projectID) }
@@ -239,7 +239,7 @@ struct ConversationsView: View {
                         case .project(let projectID):
                             projectScreen(projectID) { browser.openRemote($0, inProject: projectID) }
                         case .scheduledTasks:
-                            ScheduledTasksView(browser: browser)
+                            ScheduledTasksView(browser: browser, startTask: startTaskConversation)
                         case .scheduledTask(let taskID):
                             taskScreen(taskID)
                         case .session:
@@ -391,6 +391,18 @@ struct ConversationsView: View {
         Task {
             do {
                 try await browser.createConversation(inProject: projectID)
+            } catch {
+                failure = "The conversation could not be started. \(Self.reason(error))"
+            }
+        }
+    }
+
+    /// A new Scheduled Task is asked to the agent: a new conversation, among the conversations, whose composer
+    /// holds the start of the request.
+    private func startTaskConversation() {
+        Task {
+            do {
+                try await browser.startScheduledTaskConversation()
             } catch {
                 failure = "The conversation could not be started. \(Self.reason(error))"
             }

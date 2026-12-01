@@ -193,8 +193,12 @@ public final class ConversationBrowser {
     /// With a `projectID`, the session is put in that project before it opens, and opens over the project
     /// screen. If that fails, it still opens, outside any project (it is in Recents), and `projectNotice` says
     /// why. Without one, it opens outside any project and the open project closes.
+    ///
+    /// With a `draft`, the composer starts with that text; nothing is sent until the user sends it.
     @discardableResult
-    public func createConversation(inProject projectID: String? = nil) async throws -> RemoteSession {
+    public func createConversation(
+        inProject projectID: String? = nil, draft: String? = nil
+    ) async throws -> RemoteSession {
         isCreating = true
         defer { isCreating = false }
         let session = try await remoteSessions.create()
@@ -213,9 +217,58 @@ public final class ConversationBrowser {
         section = .conversations
         let transcript = remoteSessions.transcript(for: session)
         transcript.markEmpty()
+        if let draft {
+            transcript.suggestDraft(draft)
+        }
         watch(transcript)
         openedRemote = transcript
         return session
+    }
+
+    /// Opens a new conversation, among the conversations, whose composer holds the start of a request for a
+    /// recurring Scheduled Task. The agent creates the task from the message the user sends.
+    @discardableResult
+    public func startScheduledTaskConversation() async throws -> RemoteSession {
+        try await createConversation(draft: ScheduledTask.newTaskDraft)
+    }
+
+    /// Deletes a recurring Scheduled Task and its Runs on the instance, closes its screen, and reloads the
+    /// conversations (the Runs that could not be deleted are back in Recents). Throws `ScheduledTaskError`; a
+    /// task already gone closes its screen too.
+    @discardableResult
+    public func deleteTask(_ taskID: String) async throws -> ScheduledTaskDeletion {
+        guard let scheduledTasks else { throw ScheduledTaskError.taskNotFound }
+        defer {
+            if openedTaskID == taskID, scheduledTasks.task(id: taskID) == nil {
+                openedTaskID = nil
+            }
+        }
+        if let openedRemote, section == .scheduledTasks, openedTaskID == taskID {
+            openedRemote.stop()
+            self.openedRemote = nil
+        }
+        let deletion = try await scheduledTasks.delete(taskID)
+        await remoteSessions.reload()
+        return deletion
+    }
+
+    /// Deletes one Run of a recurring Scheduled Task: its session and the conversations made by replying to it
+    /// (its forks), so that it does not come back as an older version of itself. The task and its other Runs
+    /// stay.
+    public func deleteRun(_ run: TaskRun) async throws {
+        let all = remoteSessions.sessions
+        let forks = all.filter {
+            $0.id != run.conversationID && ScheduledTask.runID(of: $0, in: all) == run.conversationID
+        }
+        for fork in forks {
+            try await deleteSession(fork.id)
+        }
+        do {
+            try await deleteSession(run.conversationID)
+        } catch let error as HermesAPIError where error == .notFound {
+            // Already gone from the instance: only the task still named it.
+        }
+        scheduledTasks?.forgetRun(run.conversationID)
     }
 
     /// Shows an empty conversation in no project, for a link into the app (the widget). The open conversation

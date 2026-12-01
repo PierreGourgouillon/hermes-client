@@ -21,6 +21,10 @@ public enum ScheduledTask {
     /// The marker of sidecars before the vocabulary changed: still in conversations stored then.
     static let legacyDeliveryPrefix = "[SCHEDULED REMINDER"
 
+    /// What the composer holds when the user asks for a new recurring task from the Scheduled Tasks: the start
+    /// of the request, for them to complete. The agent creates the task from the message; the app has no form.
+    public static let newTaskDraft = "Schedule a recurring task: "
+
     /// What a task without a name is called.
     public static let placeholderName = "Scheduled task"
 
